@@ -26,20 +26,20 @@
         "vscode-languageserver-textdocument": "^1.0.12"
     },
     "peerDependencies": {
-        "@designliquido/birl": "^0.6.12",
-        "@designliquido/delegua": "^1.24.4",
-        "@designliquido/mapler": "^0.7.12",
-        "@designliquido/portugol-studio": "^0.11.12",
-        "@designliquido/potigol": "^0.11.12",
-        "@designliquido/visualg": "^0.9.12"
+        "@designliquido/birl": "^0.6.21",
+        "@designliquido/delegua": "^1.28.10",
+        "@designliquido/mapler": "^0.7.21",
+        "@designliquido/portugol-studio": "^0.11.21",
+        "@designliquido/potigol": "^0.11.22",
+        "@designliquido/visualg": "^0.9.21"
     },
     "devDependencies": {
-        "@designliquido/birl": "^0.6.12",
-        "@designliquido/delegua": "^1.26.1",
-        "@designliquido/mapler": "^0.7.12",
-        "@designliquido/portugol-studio": "^0.11.12",
-        "@designliquido/potigol": "^0.11.12",
-        "@designliquido/visualg": "^0.9.12",
+        "@designliquido/birl": "^0.6.21",
+        "@designliquido/delegua": "^1.28.10",
+        "@designliquido/mapler": "^0.7.21",
+        "@designliquido/portugol-studio": "^0.11.21",
+        "@designliquido/potigol": "^0.11.22",
+        "@designliquido/visualg": "^0.9.21",
         "@types/jest": "^29.5.14",
         "@types/node": "^22.0.0",
         "copyfiles": "^2.4.1",

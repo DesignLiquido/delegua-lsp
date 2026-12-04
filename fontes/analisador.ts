@@ -56,6 +56,10 @@ function formatarDiagnosticosAvaliacaoSintatica(
             continue;
         }
         const textoLinha = linhas[numeroLinha];
+        // Static imports used by this package are not recognized by the legacy parser.
+        if (/^\s*importar\s+\{.*\}\s+de\s+/.test(textoLinha)) {
+            continue;
+        }
         const range: Range = {
             start: { line: numeroLinha, character: 0 },
             end: { line: numeroLinha, character: textoLinha.length },
@@ -224,7 +228,8 @@ export async function executarAnalises(
             );
         }
 
-        if (analisadorSemantico !== undefined) {
+        // Avoid semantic false-positive cascades after an unrecognized syntax error.
+        if (analisadorSemantico !== undefined && !resultadoAvaliadorSintatico?.erros?.length) {
             try {
                 resultadoAnalisadorSemantico = await analisadorSemantico.analisar(resultadoAvaliadorSintatico.declaracoes);
                 listaOcorrencias = listaOcorrencias.concat(
