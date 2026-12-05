@@ -1,0 +1,274 @@
+// Dependências obtidas diretamente de um diretório local ou do GitHub, sem passar pela
+// pacoteca-api. No pacoteca.jsonc, ocupam o lugar da restrição de versão:
+//
+//   "liquido": "local://../liquido-delegua"
+//   "liquido": "github://DesignLiquido/liquido-delegua"
+//   "liquido": "github://DesignLiquido/liquido-delegua#v1.0.0"   (tag, ramo ou commit)
+
+importar { PacotecaJsonc, lerPacotecaJsonc, nomeManifesto } de "./modelos"
+importar { ErroJsonc } de "./jsonc"
+importar { PacoteTravado } de "./trava"
+importar { ClienteGit, ErroGit, ArquivoRemoto } de "./git"
+importar { analisarVersao, ErroVersaoInvalida } de "./semver"
+
+classe ErroOrigem herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+funcao prefixoLocal(): texto {
+    retorna "local://"
+}
+
+funcao prefixoGithub(): texto {
+    retorna "github://"
+}
+
+// Indica se o valor de uma dependência é uma origem, e não uma restrição de versão.
+funcao ehOrigem(valor: texto): lógico {
+    var limpo: texto = valor.aparar()
+    retorna limpo.comecaCom(prefixoLocal()) ou limpo.comecaCom(prefixoGithub())
+}
+
+// Uma origem já analisada. `canonica` é o texto que a identifica (gravado no pacoteca.trava).
+classe Origem {
+    canonica: texto
+    ehLocal: lógico
+    // Diretório do pacote (local), relativo à raiz do projeto ou absoluto.
+    diretorio: texto
+    // "dono/repositorio" e tag, ramo ou commit ("" para o ramo padrão) (github).
+    repositorio: texto
+    referencia: texto
+
+    construtor(canonica: texto, ehLocal: lógico) {
+        isto.canonica = canonica
+        isto.ehLocal = ehLocal
+        isto.diretorio = ""
+        isto.repositorio = ""
+        isto.referencia = ""
+    }
+}
+
+// Indica se o caminho (com barras "/") é absoluto, no Unix ("/x") ou no Windows ("C:/x").
+funcao caminhoEhAbsoluto(caminho: texto): lógico {
+    se caminho.comecaCom("/") {
+        retorna verdadeiro
+    }
+    retorna caminho.tamanho() > 1 e caminho[1] == ":"
+}
+
+// Resolve "." e ".." sem consultar o sistema de arquivos. Usa sempre "/" como separador.
+funcao normalizarCaminho(caminho: texto): texto {
+    var comBarras: texto = caminho.substituir("\\", "/")
+    // "/C:/x", como em URLs file://.
+    se comBarras.tamanho() > 2 e comBarras.comecaCom("/") e comBarras[2] == ":" {
+        comBarras = comBarras.subtexto(1, comBarras.tamanho())
+    }
+    var partes: texto[] = []
+    var pedacos: texto[] = comBarras.dividir("/")
+    para cada pedaco em pedacos {
+        se pedaco != "" e pedaco != "." {
+            var ultima = ""
+            se partes.tamanho() > 0 {
+                ultima = partes[partes.tamanho() - 1]
+            }
+            se pedaco == ".." e ultima != "" e ultima != ".." {
+                partes.removerUltimo()
+            } senao {
+                partes.adicionar(pedaco)
+            }
+        }
+    }
+    var resultado: texto = partes.juntar("/")
+    se comBarras.comecaCom("/") {
+        retorna "/" + resultado
+    }
+    se resultado == "" {
+        retorna "."
+    }
+    retorna resultado
+}
+
+// Dono, repositório ou referência: só caracteres que nunca são interpretados pelo git como
+// opção, refspec ou caminho.
+funcao ehNomeGitSeguro(valor: texto, extras: texto): lógico {
+    se valor == "" ou valor == "." ou valor.comecaCom("-") ou valor.comecaCom("+") ou valor.inclui("..") {
+        retorna falso
+    }
+    var permitidos = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._-" + extras
+    para (var i = 0; i < valor.tamanho(); i = i + 1) {
+        var caractere: texto = valor[i]
+        se nao permitidos.inclui(caractere) {
+            retorna falso
+        }
+    }
+    retorna verdadeiro
+}
+
+funcao analisarOrigemGithub(valor: texto): Origem {
+    var prefixo: texto = prefixoGithub()
+    var resto: texto = valor.subtexto(prefixo.tamanho(), valor.tamanho())
+    var referencia = ""
+    var posicao: inteiro = resto.encontrar("#")
+    se posicao >= 0 {
+        referencia = resto.subtexto(posicao + 1, resto.tamanho())
+        resto = resto.subtexto(0, posicao)
+        se nao ehNomeGitSeguro(referencia, "/+") {
+            falhar ErroOrigem("origem inválida: \"" + valor + "\": tag, ramo ou commit inválido depois de \"#\"")
+        }
+    }
+    se resto.terminaCom("/") {
+        resto = resto.subtexto(0, resto.tamanho() - 1)
+    }
+    se resto.terminaCom(".git") {
+        resto = resto.subtexto(0, resto.tamanho() - 4)
+    }
+    var partes: texto[] = resto.dividir("/")
+    var valida = falso
+    se partes.tamanho() == 2 {
+        var dono: texto = partes[0]
+        var repositorio: texto = partes[1]
+        valida = ehNomeGitSeguro(dono, "") e ehNomeGitSeguro(repositorio, "")
+    }
+    se nao valida {
+        falhar ErroOrigem("origem inválida: \"" + valor + "\" (use github://dono/repositorio ou github://dono/repositorio#tag)")
+    }
+
+    var canonica: texto = prefixo + resto
+    se referencia != "" {
+        canonica = canonica + "#" + referencia
+    }
+    var origem = Origem(canonica, falso)
+    origem.repositorio = resto
+    origem.referencia = referencia
+    retorna origem
+}
+
+// Analisa uma origem (verifique com ehOrigem() antes). Caminhos locais relativos partem de
+// `base`: o diretório do pacote que declara a dependência ("" para a raiz do projeto).
+funcao analisarOrigem(valor: texto, base: texto): Origem {
+    var limpo: texto = valor.aparar()
+    se limpo.comecaCom(prefixoGithub()) {
+        retorna analisarOrigemGithub(limpo)
+    }
+
+    var prefixo: texto = prefixoLocal()
+    var caminho: texto = limpo.subtexto(prefixo.tamanho(), limpo.tamanho())
+    se caminho == "" {
+        falhar ErroOrigem("origem inválida: \"" + valor + "\" (use local://caminho/do/pacote)")
+    }
+    caminho = caminho.substituir("\\", "/")
+    se base != "" e nao caminhoEhAbsoluto(caminho) {
+        caminho = base + "/" + caminho
+    }
+    caminho = normalizarCaminho(caminho)
+    var origem = Origem(prefixo + caminho, verdadeiro)
+    origem.diretorio = caminho
+    retorna origem
+}
+
+// O nome vira um diretório em pacotes/<realizacao>/, e não passou pelo registro: não pode
+// apontar para fora dele.
+funcao ehNomePacoteSeguro(nome: texto): lógico {
+    se nome == "" ou nome.comecaCom(".") {
+        retorna falso
+    }
+    retorna nao (nome.inclui("/") ou nome.inclui("\\") ou nome.inclui(":"))
+}
+
+// Lê o manifesto de um pacote com origem e devolve o pacote fixado. Erros viram ErroOrigem.
+interface FonteOrigens {
+    buscar(nome: texto, origem: Origem): PacoteTravado
+}
+
+funcao pacoteTravadoDoManifesto(nome: texto, origem: Origem, conteudo: texto): PacoteTravado {
+    var descricao = nomeManifesto() + " de " + origem.canonica
+    var manifesto = PacotecaJsonc()
+    tente {
+        manifesto = lerPacotecaJsonc(conteudo)
+    } pegue (erro: ErroJsonc) {
+        falhar ErroOrigem("erro ao analisar o " + descricao + ": " + erro.mensagem)
+    }
+    se manifesto.nome != nome {
+        falhar ErroOrigem("o " + descricao + " declara o nome '" + manifesto.nome + "', mas a dependência se chama '" + nome + "'")
+    }
+    tente {
+        analisarVersao(manifesto.versao)
+    } pegue (erro: ErroVersaoInvalida) {
+        falhar ErroOrigem("o " + descricao + " não declara uma versão válida: \"" + manifesto.versao + "\"")
+    }
+    var realizacoes: texto[] = manifesto.realizacoes
+    se realizacoes.tamanho() == 0 {
+        falhar ErroOrigem("o " + descricao + " não declara realizacoes")
+    }
+
+    var pacote = PacoteTravado(manifesto.versao, "")
+    pacote.origem = origem.canonica
+    para cada realizacao em realizacoes {
+        pacote.realizacoes.adicionar(realizacao)
+    }
+    pacote.pontoDeEntrada = manifesto.pontoDeEntrada
+    pacote.pacoteNpm = manifesto.pacoteNpm
+    var dependencias: texto[] = manifesto.dependencias.chaves()
+    para cada dependencia em dependencias {
+        var restricao: texto = manifesto.dependencias[dependencia]
+        pacote.dependencias[dependencia] = restricao
+    }
+    retorna pacote
+}
+
+// Obtém os manifestos do sistema de arquivos e do GitHub. O GitHub é acessado pelo git sobre
+// HTTPS: as credenciais já configuradas valem para repositórios privados, não há o limite de
+// requisições da API, e o commit obtido pode ser fixado.
+classe BuscadorOrigens implementa FonteOrigens {
+    // Raiz do projeto ("" para o diretório atual).
+    diretorio: texto
+    // Trocada nos testes por um diretório file://.
+    urlGithub: texto
+    git: ClienteGit
+
+    construtor(diretorio: texto, git: ClienteGit) {
+        isto.diretorio = diretorio
+        isto.urlGithub = "https://github.com/"
+        isto.git = git
+    }
+
+    buscar(nome: texto, origem: Origem): PacoteTravado {
+        se origem.ehLocal {
+            retorna isto.buscarLocal(nome, origem)
+        }
+        retorna isto.buscarGithub(nome, origem)
+    }
+
+    buscarLocal(nome: texto, origem: Origem): PacoteTravado {
+        var arquivos = importar("arquivos")
+        var diretorio: texto = arquivos.juntarCaminhos(isto.diretorio, origem.diretorio)
+        se nao arquivos.existe(diretorio) {
+            falhar ErroOrigem("o diretório " + diretorio + " não existe")
+        }
+        var manifesto: texto = arquivos.juntarCaminhos(diretorio, nomeManifesto())
+        se nao arquivos.existe(manifesto) {
+            falhar ErroOrigem(nomeManifesto() + " não encontrado em " + diretorio)
+        }
+        var conteudo: texto = arquivos.lerTexto(manifesto)
+        se conteudo == nulo {
+            falhar ErroOrigem("erro ao ler " + manifesto)
+        }
+        retorna pacoteTravadoDoManifesto(nome, origem, conteudo)
+    }
+
+    buscarGithub(nome: texto, origem: Origem): PacoteTravado {
+        var url = isto.urlGithub + origem.repositorio
+        var remoto = ArquivoRemoto("", "")
+        tente {
+            remoto = isto.git.lerArquivoRemoto(url, origem.referencia, nomeManifesto())
+        } pegue (erro: ErroGit) {
+            falhar ErroOrigem(erro.mensagem)
+        }
+        var pacote = pacoteTravadoDoManifesto(nome, origem, remoto.conteudo)
+        pacote.urlRepositorio = url
+        pacote.hashCommit = remoto.hashCommit
+        retorna pacote
+    }
+}

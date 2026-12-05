@@ -1,0 +1,450 @@
+import { cyrb53 } from '@designliquido/delegua';
+import { AvaliadorSintatico } from '@designliquido/delegua/avaliador-sintatico';
+import {
+    Classe,
+    Const,
+    Declaracao,
+    FuncaoDeclaracao,
+    Importar,
+    InterfaceDeclaracao,
+    Var,
+} from '@designliquido/delegua/declaracoes';
+import { InformacaoElementoSintatico } from '@designliquido/delegua/informacao-elemento-sintatico';
+import { RetornoAvaliadorSintaticoInterface, SimboloInterface } from '@designliquido/delegua/interfaces';
+import { Lexador } from '@designliquido/delegua/lexador';
+
+import { AmbienteLSPInterface } from '../interfaces/ambiente-lsp-interface';
+
+/**
+ * Resultado da análise de um módulo importado: o que o arquivo que importa
+ * precisa conhecer para tipar os nomes importados.
+ */
+export interface ModuloAnalisadoInterface {
+    caminhoAbsoluto: string;
+    declaracoes: Declaracao[];
+    /** Classes conhecidas pelo módulo, inclusive as que ele mesmo importou. */
+    classes: { [nome: string]: Classe };
+    /** Nomes que o próprio módulo importou e que, portanto, pode reexportar. */
+    nomesImportados: Set<string>;
+    /** Arquivos lidos para analisar o módulo (ele e suas dependências), com o hash de cada conteúdo. */
+    arquivosLidos: Map<string, number>;
+}
+
+/**
+ * Estado compartilhado pelos avaliadores de uma mesma análise: o arquivo
+ * principal e todos os módulos que ele importa, direta ou indiretamente.
+ */
+export interface ContextoImportacaoInterface {
+    ambiente: AmbienteLSPInterface;
+    /** Módulos já analisados nesta análise, por caminho absoluto. */
+    modulos: Map<string, ModuloAnalisadoInterface>;
+    /** Módulos em análise, para detectar importações circulares. */
+    emAnalise: Set<string>;
+}
+
+/**
+ * Cache entre análises. Uma entrada só é reaproveitada se nenhum dos arquivos
+ * lidos para produzi-la mudou de conteúdo.
+ */
+const cacheModulos = new Map<string, ModuloAnalisadoInterface>();
+
+export function limparCacheModulos(): void {
+    cacheModulos.clear();
+}
+
+export function criarContextoImportacao(ambiente: AmbienteLSPInterface): ContextoImportacaoInterface {
+    return { ambiente, modulos: new Map(), emAnalise: new Set() };
+}
+
+/**
+ * Converte uma URI `file://` em caminho de sistema de arquivos. Devolve
+ * `undefined` para outros esquemas (ex.: `untitled:`), que não têm diretório
+ * a partir do qual resolver importações relativas.
+ */
+export function uriParaCaminho(uri: string): string | undefined {
+    if (!uri.startsWith('file://')) {
+        return undefined;
+    }
+    let caminho = decodeURIComponent(uri.replace(/^file:\/\//, ''));
+    // `file:///d:/x` → `d:/x`; `file:///home/x` → `/home/x`.
+    if (/^\/[a-zA-Z]:/.test(caminho)) {
+        caminho = caminho.slice(1);
+    }
+    return caminho;
+}
+
+export function ehCaminhoRelativo(caminho: string): boolean {
+    return caminho.startsWith('./') || caminho.startsWith('../') ||
+        caminho.startsWith('.\\') || caminho.startsWith('..\\');
+}
+
+/** Nome que pode ser um pacote da Pacoteca (ou uma biblioteca): sem barras nem extensão. */
+export function ehNomePacote(caminho: string): boolean {
+    return /^[a-z0-9][a-z0-9-]*$/i.test(caminho);
+}
+
+function removerComentariosJsonc(texto: string): string {
+    let resultado = '';
+    let emTexto = false;
+    for (let i = 0; i < texto.length; i++) {
+        const caractere = texto[i];
+        if (emTexto) {
+            resultado += caractere;
+            if (caractere === '\\') {
+                resultado += texto[++i] ?? '';
+            } else if (caractere === '"') {
+                emTexto = false;
+            }
+            continue;
+        }
+        if (caractere === '"') {
+            emTexto = true;
+            resultado += caractere;
+        } else if (caractere === '/' && texto[i + 1] === '/') {
+            while (i < texto.length && texto[i] !== '\n') i++;
+            resultado += '\n';
+        } else if (caractere === '/' && texto[i + 1] === '*') {
+            i += 2;
+            while (i < texto.length && !(texto[i] === '*' && texto[i + 1] === '/')) i++;
+            i++;
+        } else {
+            resultado += caractere;
+        }
+    }
+    // Vírgulas finais são aceitas em JSONC.
+    return resultado.replace(/,(\s*[}\]])/g, '$1');
+}
+
+/**
+ * Avaliador sintático de Delégua que resolve importações de arquivos
+ * (`importar { a } de "./modulo"`, `importar tudo como m de "./modulo"`) e de
+ * pacotes da Pacoteca (`importar { a } de "pacote"`), registrando os tipos dos
+ * nomes importados. Importações que não são arquivos nem pacotes encontrados
+ * (bibliotecas, como `json`) seguem o comportamento do núcleo.
+ *
+ * O acesso a arquivos passa por `AmbienteLSPInterface`, para que o mesmo
+ * avaliador sirva ao servidor LSP e a outros consumidores (ex.: extensões web).
+ */
+export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
+    protected nomesImportados = new Set<string>();
+    protected arquivosLidos = new Map<string, number>();
+
+    constructor(
+        protected readonly contexto: ContextoImportacaoInterface,
+        protected readonly caminhoArquivo: string | undefined
+    ) {
+        super();
+    }
+
+    override async analisar(
+        retornoLexador: any,
+        hashArquivo: number
+    ): Promise<RetornoAvaliadorSintaticoInterface<Declaracao>> {
+        this.nomesImportados = new Set();
+        this.arquivosLidos = new Map();
+        return await super.analisar(retornoLexador, hashArquivo);
+    }
+
+    /** Arquivos lidos para resolver as importações, com o hash de cada conteúdo. */
+    obterArquivosLidos(): Map<string, number> {
+        return this.arquivosLidos;
+    }
+
+    obterNomesImportados(): Set<string> {
+        return this.nomesImportados;
+    }
+
+    override async declaracaoImportar(): Promise<Importar> {
+        const importar = await super.declaracaoImportar();
+        const simbolos: SimboloInterface[] = importar.simboloTudo
+            ? [importar.simboloTudo]
+            : importar.elementosImportacao;
+        for (const simbolo of simbolos) {
+            this.nomesImportados.add(simbolo.lexema);
+        }
+
+        const caminhoTexto = String(importar.caminho?.valor ?? '');
+        const simboloReferencia = simbolos[0] ?? ({
+            lexema: caminhoTexto,
+            linha: importar.linha,
+            hashArquivo: importar.hashArquivo,
+        } as SimboloInterface);
+
+        let modulo: ModuloAnalisadoInterface | undefined;
+        try {
+            modulo = await this.resolverModulo(caminhoTexto, simboloReferencia);
+        } catch (erro: any) {
+            // Os nomes já foram declarados como `qualquer` pelo núcleo: o restante
+            // do arquivo é analisado sem erros em cascata.
+            this.erros.push(erro);
+            return importar;
+        }
+
+        if (modulo) {
+            this.registrarModulo(importar, modulo);
+        } else if (this.ehImportacaoDeBiblioteca(caminhoTexto)) {
+            this.aoImportarBiblioteca(importar, caminhoTexto);
+        }
+        return importar;
+    }
+
+    /**
+     * Caminho que não é arquivo `.delegua` nem caminho relativo. Se não houver
+     * pacote da Pacoteca com esse nome, é uma biblioteca (ex.: `json`).
+     */
+    protected ehImportacaoDeBiblioteca(caminhoTexto: string): boolean {
+        return !ehCaminhoRelativo(caminhoTexto) && !caminhoTexto.endsWith('.delegua');
+    }
+
+    /**
+     * Chamado quando a importação é de uma biblioteca resolvida em tempo de
+     * execução. Subclasses podem registrar os tipos que a biblioteca oferece.
+     */
+    protected aoImportarBiblioteca(_importar: Importar, _caminhoTexto: string): void {
+        // Sem informações de bibliotecas: os nomes seguem como declarados pelo núcleo.
+    }
+
+    /**
+     * Cria o avaliador de um módulo importado. Subclasses devolvem uma instância
+     * de si mesmas, para que os módulos sejam analisados com as mesmas regras.
+     */
+    protected criarAvaliadorModulo(caminhoAbsoluto: string): AvaliadorSintaticoComImportacao {
+        return new AvaliadorSintaticoComImportacao(this.contexto, caminhoAbsoluto);
+    }
+
+    /**
+     * Resolve e analisa o módulo. Devolve `undefined` quando o caminho é uma
+     * biblioteca (não é arquivo nem pacote encontrado) ou quando a importação é
+     * circular; lança erro localizado quando um arquivo esperado não existe.
+     */
+    protected async resolverModulo(
+        caminhoTexto: string,
+        simboloReferencia: SimboloInterface
+    ): Promise<ModuloAnalisadoInterface | undefined> {
+        if (!this.caminhoArquivo) {
+            return undefined;
+        }
+        const { caminhos } = this.contexto.ambiente;
+        const diretorio = caminhos.dirname(this.caminhoArquivo);
+
+        let caminhoAbsoluto: string | undefined;
+        if (ehCaminhoRelativo(caminhoTexto) || caminhoTexto.endsWith('.delegua')) {
+            const comExtensao = caminhoTexto.endsWith('.delegua') ? caminhoTexto : `${caminhoTexto}.delegua`;
+            caminhoAbsoluto = caminhos.normalizar(caminhos.resolver(diretorio, comExtensao));
+        } else if (ehNomePacote(caminhoTexto)) {
+            caminhoAbsoluto = await this.localizarPacote(caminhoTexto, diretorio);
+            if (!caminhoAbsoluto) {
+                // Biblioteca (ex.: `json`), resolvida em tempo de execução.
+                return undefined;
+            }
+        } else {
+            return undefined;
+        }
+
+        return await this.analisarModulo(caminhoAbsoluto, caminhoTexto, simboloReferencia);
+    }
+
+    /**
+     * Procura `pacotes/<realização>/<nome>/pacoteca.jsonc` subindo a partir do
+     * diretório do arquivo, e devolve o ponto de entrada do pacote
+     * (`pontoDeEntrada`, ou `<nome>.delegua`).
+     */
+    protected async localizarPacote(nome: string, diretorioInicial: string): Promise<string | undefined> {
+        const { caminhos, sistemaArquivos } = this.contexto.ambiente;
+        let diretorio = diretorioInicial;
+        for (let nivel = 0; nivel < 64; nivel++) {
+            const diretorioPacotes = caminhos.juntar(diretorio, 'pacotes');
+            const realizacoes = await sistemaArquivos.listarDiretorio(diretorioPacotes);
+            for (const realizacao of realizacoes) {
+                if (!realizacao.ehDiretorio) {
+                    continue;
+                }
+                const diretorioPacote = caminhos.juntar(diretorioPacotes, realizacao.nome, nome);
+                const manifesto = await sistemaArquivos.lerArquivoTexto(caminhos.juntar(diretorioPacote, 'pacoteca.jsonc'));
+                if (manifesto === undefined) {
+                    continue;
+                }
+                let pontoDeEntrada = `${nome}.delegua`;
+                try {
+                    const dados = JSON.parse(removerComentariosJsonc(manifesto));
+                    const declarado = dados?.pontoDeEntrada;
+                    if (typeof declarado === 'string' && declarado.endsWith('.delegua') &&
+                        !declarado.split(/[\\/]/).includes('..')) {
+                        pontoDeEntrada = declarado;
+                    }
+                } catch {
+                    // Manifesto inválido: usa o ponto de entrada padrão.
+                }
+                return caminhos.normalizar(caminhos.juntar(diretorioPacote, pontoDeEntrada));
+            }
+            const pai = caminhos.dirname(diretorio);
+            if (!pai || pai === diretorio) {
+                break;
+            }
+            diretorio = pai;
+        }
+        return undefined;
+    }
+
+    protected async analisarModulo(
+        caminhoAbsoluto: string,
+        caminhoTexto: string,
+        simboloReferencia: SimboloInterface
+    ): Promise<ModuloAnalisadoInterface | undefined> {
+        const { modulos, emAnalise, ambiente } = this.contexto;
+
+        if (emAnalise.has(caminhoAbsoluto)) {
+            // Importação circular: os nomes seguem como `qualquer`.
+            return undefined;
+        }
+
+        const jaAnalisado = modulos.get(caminhoAbsoluto);
+        if (jaAnalisado) {
+            this.acumularArquivosLidos(jaAnalisado);
+            return jaAnalisado;
+        }
+
+        const emCache = cacheModulos.get(caminhoAbsoluto);
+        if (emCache && await this.cacheValido(emCache)) {
+            modulos.set(caminhoAbsoluto, emCache);
+            this.acumularArquivosLidos(emCache);
+            return emCache;
+        }
+
+        const texto = await ambiente.sistemaArquivos.lerArquivoTexto(caminhoAbsoluto);
+        if (texto === undefined) {
+            throw this.erro(
+                simboloReferencia,
+                `Não foi possível importar '${caminhoTexto}': arquivo '${caminhoAbsoluto}' não encontrado.`
+            );
+        }
+
+        // O hash de cada módulo vem do caminho absoluto: o mesmo arquivo tem o
+        // mesmo hash qualquer que seja o texto usado para importá-lo.
+        const hashModulo = cyrb53(caminhoAbsoluto);
+        const linhas = texto.replace(/\r\n/g, '\n').split('\n').map((linha) => linha + '\0');
+        const retornoLexador = new Lexador().mapear(linhas, hashModulo);
+        if (retornoLexador.erros.length > 0) {
+            throw this.erro(
+                simboloReferencia,
+                `Erros encontrados ao importar '${caminhoTexto}': ${retornoLexador.erros.map((e: any) => e.mensagem).join('; ')}`
+            );
+        }
+
+        emAnalise.add(caminhoAbsoluto);
+        let modulo: ModuloAnalisadoInterface;
+        try {
+            const avaliadorModulo = this.criarAvaliadorModulo(caminhoAbsoluto);
+            const retorno = await avaliadorModulo.analisar(retornoLexador, hashModulo);
+
+            for (const declaracao of retorno.declaracoes) {
+                (declaracao as any).caminhoArquivoDefinicao = caminhoAbsoluto;
+            }
+
+            const classes: { [nome: string]: Classe } = {};
+            for (const [nome, declaracao] of Object.entries(avaliadorModulo.tiposDefinidosEmCodigo)) {
+                if (declaracao instanceof Classe) {
+                    classes[nome] = declaracao;
+                }
+            }
+
+            const arquivosLidos = new Map(avaliadorModulo.obterArquivosLidos());
+            arquivosLidos.set(caminhoAbsoluto, cyrb53(texto));
+
+            modulo = {
+                caminhoAbsoluto,
+                declaracoes: retorno.declaracoes,
+                classes,
+                nomesImportados: avaliadorModulo.obterNomesImportados(),
+                arquivosLidos,
+            };
+        } finally {
+            emAnalise.delete(caminhoAbsoluto);
+        }
+
+        modulos.set(caminhoAbsoluto, modulo);
+        cacheModulos.set(caminhoAbsoluto, modulo);
+        this.acumularArquivosLidos(modulo);
+        return modulo;
+    }
+
+    protected async cacheValido(modulo: ModuloAnalisadoInterface): Promise<boolean> {
+        for (const [caminho, hash] of modulo.arquivosLidos) {
+            const texto = await this.contexto.ambiente.sistemaArquivos.lerArquivoTexto(caminho);
+            if (texto === undefined || cyrb53(texto) !== hash) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    protected acumularArquivosLidos(modulo: ModuloAnalisadoInterface): void {
+        for (const [caminho, hash] of modulo.arquivosLidos) {
+            this.arquivosLidos.set(caminho, hash);
+        }
+    }
+
+    protected registrarModulo(importar: Importar, modulo: ModuloAnalisadoInterface): void {
+        // Classes do módulo (inclusive superclasses que ele importou) ficam
+        // visíveis para a inferência de membros.
+        for (const [nome, classe] of Object.entries(modulo.classes)) {
+            if (!(nome in this.tiposDefinidosEmCodigo)) {
+                this.tiposDefinidosEmCodigo[nome] = classe;
+            }
+        }
+
+        if (importar.simboloTudo) {
+            // `tudo como m` já foi declarado como módulo pelo núcleo.
+            return;
+        }
+
+        for (const simbolo of importar.elementosImportacao) {
+            const declaracao = this.localizarDeclaracao(modulo, simbolo.lexema);
+            if (declaracao === undefined) {
+                if (!modulo.nomesImportados.has(simbolo.lexema)) {
+                    this.erros.push(
+                        this.erro(simbolo, `O elemento '${simbolo.lexema}' não foi encontrado no módulo importado.`)
+                    );
+                }
+                continue;
+            }
+            this.registrarNomeImportado(simbolo, declaracao);
+        }
+    }
+
+    protected localizarDeclaracao(modulo: ModuloAnalisadoInterface, nome: string): Declaracao | undefined {
+        for (const declaracao of modulo.declaracoes) {
+            if (
+                (declaracao instanceof Classe ||
+                    declaracao instanceof InterfaceDeclaracao ||
+                    declaracao instanceof FuncaoDeclaracao ||
+                    declaracao instanceof Var ||
+                    declaracao instanceof Const) &&
+                declaracao.simbolo?.lexema === nome
+            ) {
+                return declaracao;
+            }
+        }
+        return undefined;
+    }
+
+    protected registrarNomeImportado(simbolo: SimboloInterface, declaracao: Declaracao): void {
+        const nome = simbolo.lexema;
+        let tipo = 'qualquer';
+        if (declaracao instanceof Classe) {
+            this.tiposDefinidosEmCodigo[nome] = declaracao;
+            tipo = nome;
+        } else if (declaracao instanceof InterfaceDeclaracao) {
+            this.tiposDefinidosEmCodigo[nome] = declaracao;
+            this.interfacesDeclaradas[nome] = declaracao;
+            tipo = nome;
+        } else if (declaracao instanceof FuncaoDeclaracao) {
+            tipo = declaracao.tipo || 'qualquer';
+            this.pilhaEscopos.registrarReferenciaFuncao(nome, declaracao);
+        } else if (declaracao instanceof Var || declaracao instanceof Const) {
+            tipo = declaracao.tipo || 'qualquer';
+        }
+
+        this.pilhaEscopos.definirInformacoesVariavel(nome, new InformacaoElementoSintatico(nome, tipo));
+    }
+}

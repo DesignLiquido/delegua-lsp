@@ -1,0 +1,232 @@
+// Ambiente do projeto (`pacote ambiente`): os comandos dos pacotes instalados no PATH do shell.
+//
+// Um programa não muda o PATH do shell que o chamou. Por isso há três caminhos: os scripts de
+// pacotes/.bin, executados pelo próprio shell (`. pacotes/.bin/ativar`); o código que
+// `pacote ambiente ativar` escreve, para o shell avaliar (`eval "$(pacote ambiente ativar)"`);
+// e `pacote ambiente shell`, que abre um shell novo com o ambiente ativado.
+
+importar { diretorioAtalhos, encontrarNoPath, caminhoSh, aspasSh, scriptAtivarSh, scriptAtivarPowerShell, nomeDoAmbiente } de "./executaveis"
+
+classe ErroAmbiente herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+// Shells aceitos por --shell.
+funcao shellsAceitos(): texto[] {
+    retorna ["sh", "bash", "zsh", "powershell", "pwsh", "cmd"]
+}
+
+// Família de um shell: "sh" (sh, bash, zsh), "powershell" (powershell, pwsh) ou "cmd".
+funcao familiaShell(shell: texto): texto {
+    se shell == "sh" ou shell == "bash" ou shell == "zsh" {
+        retorna "sh"
+    }
+    se shell == "powershell" ou shell == "pwsh" {
+        retorna "powershell"
+    }
+    se shell == "cmd" {
+        retorna "cmd"
+    }
+    falhar ErroAmbiente("shell desconhecido: '" + shell + "' (use " + shellsAceitos().juntar(", ") + ")")
+    retorna ""
+}
+
+// Nome do programa de um shell, sem diretório nem ".exe".
+funcao nomeShell(caminho: texto): texto {
+    var arquivos = importar("arquivos")
+    var nome: texto = arquivos.nomeBase(caminho.substituir("\\", "/"))
+    nome = nome.minusculo()
+    se nome.terminaCom(".exe") {
+        nome = nome.subtexto(0, nome.tamanho() - 4)
+    }
+    retorna nome
+}
+
+// Shell de onde o `pacote` foi chamado. No Windows é um palpite: Git Bash e MSYS definem
+// MSYSTEM, e o PowerShell põe à frente do PSModulePath os módulos do usuário (que os programas
+// abertos por ele herdam, inclusive o cmd.exe).
+funcao detectarShell(): texto {
+    var processo = importar("processo")
+    se processo.sistemaOperacional() == "windows" {
+        var msys = processo.variavelAmbiente("MSYSTEM")
+        se msys != nulo e msys != "" {
+            retorna "bash"
+        }
+        var modulos = processo.variavelAmbiente("PSModulePath")
+        var pessoal = processo.variavelAmbiente("USERPROFILE")
+        se modulos != nulo e pessoal != nulo e pessoal != "" {
+            var lista: texto = modulos
+            var partes: texto[] = lista.dividir(";")
+            var primeiro: texto = partes[0]
+            primeiro = primeiro.minusculo()
+            var raiz: texto = pessoal
+            se primeiro.comecaCom(raiz.minusculo()) {
+                se primeiro.inclui("\\windowspowershell\\") {
+                    retorna "powershell"
+                }
+                retorna "pwsh"
+            }
+        }
+        retorna "cmd"
+    }
+    var shell = processo.variavelAmbiente("SHELL")
+    se shell != nulo e shell != "" {
+        var nome: texto = nomeShell(shell)
+        se nome == "bash" ou nome == "zsh" {
+            retorna nome
+        }
+    }
+    retorna "sh"
+}
+
+// O shell pedido com --shell, ou o detectado.
+funcao escolherShell(pedido: texto): texto {
+    se pedido == "" {
+        retorna detectarShell()
+    }
+    var nome: texto = pedido.minusculo()
+    familiaShell(nome)
+    retorna nome
+}
+
+funcao diretorioBin(projeto: texto): texto {
+    var arquivos = importar("arquivos")
+    retorna arquivos.juntarCaminhos(arquivos.juntarCaminhos(projeto, "pacotes"), diretorioAtalhos())
+}
+
+// Indica se o ambiente ativo (PACOTE_AMBIENTE) é o do projeto.
+funcao ambienteAtivo(projeto: texto): lógico {
+    var processo = importar("processo")
+    var ativo = processo.variavelAmbiente("PACOTE_AMBIENTE")
+    se ativo == nulo ou ativo == "" {
+        retorna falso
+    }
+    var valor: texto = ativo
+    var a: texto = valor.substituir("\\", "/")
+    var b: texto = projeto.substituir("\\", "/")
+    se processo.sistemaOperacional() == "windows" {
+        a = a.minusculo()
+        b = b.minusculo()
+    }
+    retorna a == b
+}
+
+// Código que ativa o ambiente quando avaliado pelo shell.
+funcao codigoAtivar(shell: texto, projeto: texto): texto {
+    var processo = importar("processo")
+    var familia: texto = familiaShell(shell)
+    var nome: texto = nomeDoAmbiente(projeto)
+    se familia == "sh" {
+        retorna scriptAtivarSh(projeto, nome, processo.sistemaOperacional() == "windows")
+    }
+    se familia == "powershell" {
+        retorna scriptAtivarPowerShell(projeto, nome)
+    }
+    falhar ErroAmbiente("o cmd.exe não avalia o código de outro programa; ative com " + diretorioBin(projeto) + "\\ativar.bat, ou use \"pacote ambiente shell\"")
+    retorna ""
+}
+
+// Como ativar o ambiente no shell, uma instrução por linha.
+funcao instrucoesAtivar(shell: texto, projeto: texto): texto[] {
+    var arquivos = importar("arquivos")
+    var processo = importar("processo")
+    var familia: texto = familiaShell(shell)
+    var bin: texto = diretorioBin(projeto)
+    var linhas: texto[] = []
+    se familia == "sh" {
+        linhas.adicionar(". " + aspasSh(caminhoSh(bin, processo.sistemaOperacional() == "windows") + "/ativar"))
+        linhas.adicionar("eval \"$(pacote ambiente ativar --shell " + shell + ")\"")
+    }
+    se familia == "powershell" {
+        linhas.adicionar(". '" + arquivos.juntarCaminhos(bin, "ativar.ps1").substituir("'", "''") + "'")
+        linhas.adicionar("pacote ambiente ativar --shell " + shell + " | Out-String | Invoke-Expression")
+    }
+    se familia == "cmd" {
+        linhas.adicionar("\"" + arquivos.juntarCaminhos(bin, "ativar.bat") + "\"")
+    }
+    linhas.adicionar("pacote ambiente shell")
+    retorna linhas
+}
+
+// Programa e argumentos de um shell novo com o ambiente ativado.
+classe ComandoShell {
+    programa: texto
+    argumentos: texto[]
+    // Se o ambiente vem das variáveis do processo (PATH e PACOTE_AMBIENTE), e não de um script.
+    pelasVariaveis: lógico
+
+    construtor(programa: texto, pelasVariaveis: lógico) {
+        isto.programa = programa
+        isto.argumentos = []
+        isto.pelasVariaveis = pelasVariaveis
+    }
+}
+
+// O shell do sh e do PowerShell executa o script de ativação e continua aberto. Os da família
+// sh leem os próprios arquivos de configuração, que podem refazer o prompt e o PATH: para eles,
+// o ambiente vai nas variáveis do processo.
+funcao comandoShell(shell: texto, projeto: texto): ComandoShell {
+    var arquivos = importar("arquivos")
+    var processo = importar("processo")
+    var familia: texto = familiaShell(shell)
+    var bin: texto = diretorioBin(projeto)
+    se familia == "powershell" {
+        var comando = ComandoShell(shell, falso)
+        // A política de execução vale só para este processo: o script foi gravado pelo pacote.
+        var argumentos: texto[] = ["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File", arquivos.juntarCaminhos(bin, "ativar.ps1")]
+        comando.argumentos = argumentos
+        retorna comando
+    }
+    se familia == "cmd" {
+        var programa = "cmd"
+        var interpretador = processo.variavelAmbiente("ComSpec")
+        se interpretador != nulo e interpretador != "" {
+            programa = interpretador
+        }
+        var comandoCmd = ComandoShell(programa, falso)
+        var argumentosCmd: texto[] = ["/k", arquivos.juntarCaminhos(bin, "ativar.bat")]
+        comandoCmd.argumentos = argumentosCmd
+        retorna comandoCmd
+    }
+    var programaSh: texto = shell
+    se processo.sistemaOperacional() == "windows" {
+        // Pelo PATH: o Windows procura antes em System32, onde o bash.exe é o do WSL.
+        var encontrado: texto = encontrarNoPath(shell)
+        se encontrado != "" {
+            programaSh = encontrado
+        }
+    }
+    var configurado = processo.variavelAmbiente("SHELL")
+    se processo.sistemaOperacional() != "windows" e configurado != nulo {
+        var caminhoConfigurado: texto = configurado
+        se nomeShell(caminhoConfigurado) == shell {
+            programaSh = caminhoConfigurado
+        }
+    }
+    retorna ComandoShell(programaSh, verdadeiro)
+}
+
+// Abre o shell com o ambiente do projeto e devolve o código de saída dele.
+funcao abrirShell(comando: ComandoShell, projeto: texto): inteiro {
+    var processo = importar("processo")
+    se comando.pelasVariaveis {
+        var separador = ":"
+        se processo.sistemaOperacional() == "windows" {
+            separador = ";"
+        }
+        var caminhos = processo.variavelAmbiente("PATH")
+        var atual = ""
+        se caminhos != nulo {
+            atual = caminhos
+        }
+        processo.definirVariavelAmbiente("PATH", diretorioBin(projeto) + separador + atual)
+        processo.definirVariavelAmbiente("PACOTE_AMBIENTE", projeto)
+    }
+    var codigo: inteiro = processo.executar(comando.programa, comando.argumentos, "")
+    se codigo < 0 {
+        falhar ErroAmbiente("não foi possível abrir o shell '" + comando.programa + "' (escolha outro com --shell)")
+    }
+    retorna codigo
+}

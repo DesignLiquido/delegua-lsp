@@ -18,6 +18,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 
 import { criarAmbienteNode } from './ambiente/ambiente-node';
 import { executarAnalises } from './analisador';
+import { expirarResultadosPorDependenciaArquivo } from './analise/cache-analise';
 import {
     proverItensCompletude,
     proverDefinicao,
@@ -76,10 +77,25 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
     };
 });
 
-documents.onDidChangeContent(async (change) => {
-    const documento = textDocumentParaDocumentoLSP(change.document);
-    const diagnosticos = await executarAnalises(documento, pastaWorkspace);
+async function analisarEPublicar(doc: TextDocument): Promise<void> {
+    const documento = textDocumentParaDocumentoLSP(doc);
+    const diagnosticos = await executarAnalises(documento, pastaWorkspace, ambiente);
     connection.sendDiagnostics({ uri: documento.uri, diagnostics: diagnosticos });
+}
+
+documents.onDidChangeContent(async (change) => {
+    await analisarEPublicar(change.document);
+});
+
+// Módulos importados são lidos do disco: ao salvar um arquivo, os documentos
+// abertos que o importam (direta ou indiretamente) são analisados de novo.
+documents.onDidSave(async (change) => {
+    expirarResultadosPorDependenciaArquivo([change.document.uri], 'dependência salva');
+    for (const doc of documents.all()) {
+        if (doc.uri !== change.document.uri) {
+            await analisarEPublicar(doc);
+        }
+    }
 });
 
 connection.onCompletion((params: CompletionParams) => {

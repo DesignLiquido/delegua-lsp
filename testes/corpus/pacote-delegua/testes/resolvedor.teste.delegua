@@ -1,0 +1,197 @@
+// Porte de interno/resolvedor/resolvedor_test.go do pacote-go.
+importar { Verificador } de "./verificador"
+importar { VersaoRegistro } de "../fontes/modelos"
+importar { Trava, PacoteTravado } de "../fontes/trava"
+importar { Fonte, FonteMemoria, Resultado, Resolvido, resolver, ErroResolucao, ErroConflito } de "../fontes/resolvedor"
+importar { BuscadorOrigens } de "../fontes/origem"
+importar { ClienteGit } de "../fontes/git"
+
+var v = Verificador("resolvedor")
+
+// Versão publicada; dependências no formato "nome@restricao".
+funcao publicada(versao: texto, dependencias: texto[]): VersaoRegistro {
+    var registro = VersaoRegistro(versao)
+    registro.tagGitHub = "v" + versao
+    registro.hashCommit = "hash-" + versao
+    registro.realizacoes.adicionar("node")
+    registro.nivelVerificacao = "verificado"
+    para cada dependencia em dependencias {
+        var posicao: inteiro = dependencia.encontrar("@")
+        var nome: texto = dependencia.subtexto(0, posicao)
+        var restricao: texto = dependencia.subtexto(posicao + 1, dependencia.tamanho())
+        registro.dependencias[nome] = restricao
+    }
+    retorna registro
+}
+
+// Mensagem do erro de resolução (ou de conflito); "" se resolveu.
+funcao erroAoResolver(fonte: Fonte, raiz: dicionário, travado: Trava): texto {
+    tente {
+        resolver(fonte, BuscadorOrigens("", ClienteGit()), raiz, travado)
+    } pegue (erro: ErroConflito) {
+        retorna "conflito:" + erro.nome + ":" + erro.mensagem
+    } pegue (erro: ErroResolucao) {
+        retorna erro.mensagem
+    }
+    retorna ""
+}
+
+funcao versaoResolvida(resultado: Resultado, nome: texto): texto {
+    se nao resultado.contem(nome) {
+        retorna "(ausente)"
+    }
+    var resolvido: Resolvido = resultado.obter(nome)
+    var versao: texto = resolvido.pacote.versao
+    retorna versao
+}
+
+var nenhuma: texto[] = []
+
+// TestResolveMaiorVersaoQueAtende
+var fonte1 = FonteMemoria()
+fonte1.adicionarVersao("mat", publicada("1.0.0", nenhuma))
+fonte1.adicionarVersao("mat", publicada("1.4.2", nenhuma))
+fonte1.adicionarVersao("mat", publicada("2.0.0", nenhuma))
+fonte1.adicionarVersao("mat", publicada("1.5.0-beta", nenhuma))
+var raiz1: dicionário = {}
+raiz1["mat"] = "^1.0.0"
+var resultado1 = resolver(fonte1, BuscadorOrigens("", ClienteGit()), raiz1, Trava())
+var mat1: Resolvido = resultado1.obter("mat")
+v.igual(mat1.pacote.versao + " " + mat1.pacote.hashCommit + " " + mat1.pacote.tag, "1.4.2 hash-1.4.2 v1.4.2", "maior versão que atende")
+
+// TestResolveDependenciasTransitivas
+var fonte2 = FonteMemoria()
+fonte2.adicionarVersao("web", publicada("1.0.0", ["http@^2.0.0", "json@~1.1.0"]))
+fonte2.adicionarVersao("http", publicada("2.3.0", ["json@^1.0.0"]))
+fonte2.adicionarVersao("http", publicada("3.0.0", nenhuma))
+fonte2.adicionarVersao("json", publicada("1.1.5", nenhuma))
+fonte2.adicionarVersao("json", publicada("1.2.0", nenhuma))
+var raiz2: dicionário = {}
+raiz2["web"] = "^1.0.0"
+var resultado2 = resolver(fonte2, BuscadorOrigens("", ClienteGit()), raiz2, Trava())
+v.igual(versaoResolvida(resultado2, "web"), "1.0.0", "transitivas: web")
+v.igual(versaoResolvida(resultado2, "http"), "2.3.0", "transitivas: http")
+v.igual(versaoResolvida(resultado2, "json"), "1.1.5", "transitivas: json")
+v.verificar(fonte2.consultas("json") == 1, "versões de json consultadas " + texto(fonte2.consultas("json")) + " vezes; esperado 1 (cache)")
+var nomes2: texto[] = resultado2.nomes()
+v.igual(nomes2.juntar(","), "http,json,web", "nomes()")
+
+// TestResolveConflito
+var fonte3 = FonteMemoria()
+fonte3.adicionarVersao("a", publicada("1.0.0", ["json@^2.0.0"]))
+fonte3.adicionarVersao("json", publicada("1.0.0", nenhuma))
+fonte3.adicionarVersao("json", publicada("2.0.0", nenhuma))
+var raiz3: dicionário = {}
+raiz3["a"] = "1.0.0"
+raiz3["json"] = "^1.0.0"
+var erro3 = erroAoResolver(fonte3, raiz3, Trava())
+v.contem(erro3, "conflito:json:", "conflito é ErroConflito em json")
+v.contem(erro3, "a@1.0.0 exige json ^2.0.0", "mensagem do conflito")
+
+// TestResolveIgnoraVersoesNaoPublicadasESuspensas
+var naoPublicada = publicada("1.9.0", nenhuma)
+naoPublicada.tagGitHub = ""
+var suspensa = publicada("1.8.0", nenhuma)
+suspensa.nivelVerificacao = "suspenso"
+var fonte4 = FonteMemoria()
+fonte4.adicionarVersao("mat", publicada("1.0.0", nenhuma))
+fonte4.adicionarVersao("mat", naoPublicada)
+fonte4.adicionarVersao("mat", suspensa)
+var raiz4: dicionário = {}
+raiz4["mat"] = "^1.0.0"
+v.igual(versaoResolvida(resolver(fonte4, BuscadorOrigens("", ClienteGit()), raiz4, Trava()), "mat"), "1.0.0", "ignora não publicadas e suspensas")
+var raiz4b: dicionário = {}
+raiz4b["mat"] = "1.8.0"
+v.contem(erroAoResolver(fonte4, raiz4b, Trava()), "suspensas", "erro de suspensão")
+
+// TestResolveSemVersoesPublicadas
+var semCommit = publicada("1.0.0", nenhuma)
+semCommit.hashCommit = ""
+var fonte5 = FonteMemoria()
+fonte5.adicionarVersao("mat", semCommit)
+var raiz5: dicionário = {}
+raiz5["mat"] = "*"
+v.contem(erroAoResolver(fonte5, raiz5, Trava()), "não tem versões publicadas", "sem versões publicadas")
+
+// TestResolvePacoteInexistente
+var raiz6: dicionário = {}
+raiz6["nada"] = "*"
+v.contem(erroAoResolver(FonteMemoria(), raiz6, Trava()), "não encontrado", "pacote inexistente")
+
+// TestResolvePrefereVersaoTravada
+var fonte7 = FonteMemoria()
+fonte7.adicionarVersao("mat", publicada("1.0.0", nenhuma))
+fonte7.adicionarVersao("mat", publicada("1.2.0", nenhuma))
+var travado7 = Trava()
+travado7.definir("mat", PacoteTravado("1.0.0", "hash-1.0.0"))
+var raiz7: dicionário = {}
+raiz7["mat"] = "^1.0.0"
+v.igual(versaoResolvida(resolver(fonte7, BuscadorOrigens("", ClienteGit()), raiz7, travado7), "mat"), "1.0.0", "prefere a versão travada")
+// Se a restrição mudou e a travada não atende mais, escolhe outra.
+var raiz7b: dicionário = {}
+raiz7b["mat"] = "^1.1.0"
+v.igual(versaoResolvida(resolver(fonte7, BuscadorOrigens("", ClienteGit()), raiz7b, travado7), "mat"), "1.2.0", "travada que não atende é trocada")
+
+// TestResolveDetectaCommitAdulterado
+var fonte8 = FonteMemoria()
+fonte8.adicionarVersao("mat", publicada("1.0.0", nenhuma))
+var travado8 = Trava()
+travado8.definir("mat", PacoteTravado("1.0.0", "outro-hash"))
+var raiz8: dicionário = {}
+raiz8["mat"] = "^1.0.0"
+v.contem(erroAoResolver(fonte8, raiz8, travado8), "adulteração", "commit adulterado")
+
+// TestResolveRestricaoInvalida
+var fonte9 = FonteMemoria()
+fonte9.adicionarVersao("mat", publicada("1.0.0", nenhuma))
+var raiz9: dicionário = {}
+raiz9["mat"] = "abc"
+v.contem(erroAoResolver(fonte9, raiz9, Trava()), "restrição de versão inválida", "restrição inválida")
+
+// TestTravaDoResultado
+var fonte10 = FonteMemoria()
+fonte10.adicionarVersao("mat", publicada("1.0.0", nenhuma))
+var raiz10: dicionário = {}
+raiz10["mat"] = "*"
+var trava10 = resolver(fonte10, BuscadorOrigens("", ClienteGit()), raiz10, Trava()).paraTrava()
+var mat10: PacoteTravado = trava10.obter("mat")
+v.verificar(mat10.hashCommit == "hash-1.0.0" e trava10.formato == 1, "trava do resultado")
+
+// TestResolvePacoteBloqueadoNaRaiz
+var fonte11 = FonteMemoria()
+fonte11.adicionarVersao("malicioso", publicada("1.0.0", nenhuma))
+fonte11.adicionarVersao("mat", publicada("1.0.0", nenhuma))
+fonte11.bloquear("malicioso", "rouba credenciais")
+var raiz11: dicionário = {}
+raiz11["malicioso"] = "^1.0.0"
+raiz11["mat"] = "^1.0.0"
+var erro11 = erroAoResolver(fonte11, raiz11, Trava())
+v.contem(erro11, "'malicioso' foi bloqueado", "bloqueado na raiz")
+v.contem(erro11, "rouba credenciais", "motivo do bloqueio")
+v.contem(erro11, "pacoteca.jsonc exige malicioso ^1.0.0", "quem exige o bloqueado")
+v.contem(erro11, "Remova-o do projeto com \"pacote remover malicioso\"", "como remover o bloqueado")
+v.verificar(fonte11.consultas("malicioso") == 0, "versões de pacote bloqueado não são consultadas")
+
+// TestResolveListaTodosOsBloqueados
+var fonte12 = FonteMemoria()
+fonte12.adicionarVersao("app", publicada("1.0.0", ["ruim@^2.0.0", "outro@*"]))
+fonte12.adicionarVersao("lib", publicada("1.0.0", ["ruim@^2.0.0"]))
+fonte12.adicionarVersao("ruim", publicada("2.0.0", ["dep-do-ruim@*"]))
+fonte12.adicionarVersao("outro", publicada("1.0.0", nenhuma))
+fonte12.adicionarVersao("dep-do-ruim", publicada("1.0.0", nenhuma))
+fonte12.bloquear("ruim", "malware")
+fonte12.bloquear("outro", "spam")
+var raiz12: dicionário = {}
+raiz12["app"] = "*"
+raiz12["lib"] = "*"
+var erro12 = erroAoResolver(fonte12, raiz12, Trava())
+v.contem(erro12, "estes pacotes foram bloqueados", "vários bloqueados")
+v.contem(erro12, "outro — motivo: spam", "primeiro bloqueado")
+v.contem(erro12, "ruim — motivo: malware", "segundo bloqueado")
+v.contem(erro12, "app@1.0.0 exige ruim ^2.0.0", "exigido por app")
+v.contem(erro12, "lib@1.0.0 exige ruim ^2.0.0", "exigido por lib")
+v.contem(erro12, "atualize-o", "como lidar com bloqueado indireto")
+v.verificar(nao erro12.inclui("pacote remover"), "bloqueado indireto não se remove do pacoteca.jsonc")
+v.verificar(fonte12.consultas("dep-do-ruim") == 0, "dependências de pacote bloqueado não são resolvidas")
+
+v.finalizar()

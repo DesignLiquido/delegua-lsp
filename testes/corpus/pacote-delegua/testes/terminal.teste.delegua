@@ -1,0 +1,39 @@
+importar { Verificador } de "./verificador"
+importar { Terminal, terminalSemCores, removerEstilos } de "../fontes/terminal"
+
+var v = Verificador("terminal")
+var simples = terminalSemCores()
+var colorido = Terminal(verdadeiro, verdadeiro)
+
+// Sem cores, os estilos devolvem o texto como está e as marcas somem.
+v.igual(simples.verde("ok"), "ok", "verde sem cores")
+v.igual(simples.pacote("alfa", "1.0.0"), "alfa@1.0.0", "pacote sem cores")
+v.igual(simples.sucesso("feito"), "feito", "sucesso sem cores")
+v.igual(simples.marca("+", "32"), "", "marca sem cores")
+v.igual(simples.aviso("  aviso: x"), "  aviso: x", "aviso sem cores")
+v.igual(simples.linhaErro("Erro: x"), "Erro: x", "linhaErro sem cores")
+v.igual(simples.ajuda("Uso:\n  pacote x  faz x"), "Uso:\n  pacote x  faz x", "ajuda sem cores")
+
+// Com cores.
+v.igual(colorido.verde("ok"), "\e[32mok\e[0m", "verde com cores")
+v.igual(colorido.verde(""), "", "estilo de texto vazio")
+v.igual(colorido.marca("+", "32"), "\e[32m+\e[0m ", "marca com cores")
+v.igual(colorido.linhaErro("Erro: x"), "\e[1;31mErro:\e[0m\e[31m x\e[0m", "linhaErro com cores")
+v.igual(colorido.aviso("  aviso: x"), "  \e[1;33maviso:\e[0m\e[33m x\e[0m", "aviso com cores")
+v.igual(colorido.linhaAjuda("Opções:"), "\e[1;33mOpções:\e[0m", "título da ajuda")
+v.igual(colorido.linhaAjuda("Sem argumentos, faz isto:"), "Sem argumentos, faz isto:", "frase com dois-pontos não é título")
+v.igual(colorido.linhaAjuda("  -r, --realizacao <nome>  alvo"), "  \e[36m-r, --realizacao <nome>\e[0m  alvo", "opção da ajuda")
+v.igual(colorido.linhaAjuda("      --congelado    falha"), "      \e[36m--congelado\e[0m    falha", "opção sem forma curta")
+v.igual(colorido.linhaAjuda("  pacote instalar"), "  \e[36mpacote instalar\e[0m", "exemplo da ajuda")
+v.igual(colorido.linhaAjuda("  pacote x   # nota"), "  \e[36mpacote x\e[0m\e[2m   # nota\e[0m", "comentário do exemplo")
+
+// removerEstilos devolve o texto simples.
+v.igual(removerEstilos(colorido.sucesso(colorido.pacote("alfa", "1.0.0") + " instalado")), "✓ alfa@1.0.0 instalado", "removerEstilos")
+v.igual(removerEstilos("sem estilos"), "sem estilos", "removerEstilos sem sequências")
+v.igual(removerEstilos(colorido.ajuda("Uso:\n  pacote x  faz x")), "Uso:\n  pacote x  faz x", "removerEstilos de várias linhas")
+
+// A barra não aparece sem cores.
+simples.progresso(1, 2, "alfa")
+v.igual(simples.linhaProgresso, "", "sem barra sem cores")
+
+v.finalizar()

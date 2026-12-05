@@ -1,0 +1,592 @@
+// Escolhe as versões de todos os pacotes necessários a um projeto, incluindo dependências
+// transitivas, a partir das restrições declaradas.
+//
+// Porte de interno/resolvedor/resolvedor.go do pacote-go.
+
+importar { Versao, analisarVersao, compararVersoes, ErroVersaoInvalida } de "./semver"
+importar { Restricao, analisarRestricao, ErroRestricaoInvalida } de "./restricao"
+importar { PacoteRegistro, VersaoRegistro } de "./modelos"
+importar { Trava, PacoteTravado, nomeArquivoTrava } de "./trava"
+importar { Origem, FonteOrigens, ehOrigem, analisarOrigem, ehNomePacoteSeguro, prefixoLocal, ErroOrigem } de "./origem"
+importar { ClienteRegistro, ErroRegistro } de "./registro"
+
+classe ErroResolucao herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+// Dois pacotes exigem versões incompatíveis de uma mesma dependência.
+classe ErroConflito herda Excecao {
+    nome: texto
+    escolhida: texto
+    exigencias: texto[]
+
+    construtor(nome: texto, escolhida: texto, exigencias: texto[]) {
+        super.construtor("conflito de versões para '" + nome + "': a versão " + escolhida + " foi escolhida, mas nem todas as exigências são atendidas:\n  " + exigencias.juntar("\n  ") + "\nOs pacotes Delégua são instalados em um único diretório por nome (pacotes/<realizacao>/" + nome + "), então todas as restrições precisam aceitar a mesma versão.")
+        isto.nome = nome
+        isto.escolhida = escolhida
+        isto.exigencias = exigencias
+    }
+}
+
+// Pacote exigido que a Pacoteca bloqueou.
+classe Bloqueado {
+    nome: texto
+    motivo: texto
+    // Quem exigiu o pacote e com qual restrição.
+    requeridoPor: texto[]
+    // O pacoteca.jsonc do projeto exige o pacote.
+    direto: lógico
+
+    construtor(nome: texto, motivo: texto) {
+        isto.nome = nome
+        isto.motivo = motivo
+        isto.requeridoPor = []
+        isto.direto = falso
+    }
+
+    exigidoPor(exigencia: texto, requerente: texto) {
+        isto.requeridoPor.adicionar(exigencia)
+        se requerente == "pacoteca.jsonc" {
+            isto.direto = verdadeiro
+        }
+    }
+}
+
+funcao mensagemBloqueados(bloqueados: Bloqueado[]): texto {
+    var mensagem = "estes pacotes foram bloqueados pela Pacoteca e não podem ser instalados:"
+    se bloqueados.tamanho() == 1 {
+        var unico: Bloqueado = bloqueados[0]
+        mensagem = "o pacote '" + unico.nome + "' foi bloqueado pela Pacoteca e não pode ser instalado:"
+    }
+    var direto = falso
+    var indireto = falso
+    para cada bloqueado em bloqueados {
+        mensagem = mensagem + "\n  " + bloqueado.nome + " — motivo: " + bloqueado.motivo
+        var exigencias: texto[] = bloqueado.requeridoPor
+        para cada exigencia em exigencias {
+            mensagem = mensagem + "\n    (" + exigencia + ")"
+        }
+        se bloqueado.direto {
+            direto = verdadeiro
+        }
+        se nao bloqueado.direto ou exigencias.tamanho() > 1 {
+            indireto = verdadeiro
+        }
+    }
+    se direto {
+        se bloqueados.tamanho() == 1 {
+            var removivel: Bloqueado = bloqueados[0]
+            mensagem = mensagem + "\nRemova-o do projeto com \"pacote remover " + removivel.nome + "\"."
+        } senao {
+            mensagem = mensagem + "\nRemova-os do projeto com \"pacote remover <nome>\"."
+        }
+    }
+    se indireto {
+        mensagem = mensagem + "\nSe outro pacote exige um pacote bloqueado, atualize-o para uma versão que não dependa dele, ou substitua-o."
+    }
+    retorna mensagem
+}
+
+// Pacotes exigidos, direta ou indiretamente, que a Pacoteca bloqueou (por exemplo, por serem
+// maliciosos) e que não podem ser instalados.
+classe ErroBloqueados herda ErroResolucao {
+    bloqueados: Bloqueado[]
+
+    construtor(bloqueados: Bloqueado[]) {
+        super.construtor(mensagemBloqueados(bloqueados))
+        isto.bloqueados = bloqueados
+    }
+}
+
+// Falha ao consultar a fonte. `ausente` indica que ela respondeu que o pacote não existe.
+classe ErroFonte herda Excecao {
+    ausente: lógico
+
+    construtor(mensagem: texto, ausente: lógico) {
+        super.construtor(mensagem)
+        isto.ausente = ausente
+    }
+}
+
+// Dados do registro usados na resolução. Erros da fonte viram ErroFonte.
+interface Fonte {
+    buscarPacote(nome: texto): PacoteRegistro
+    listarVersoes(nome: texto): VersaoRegistro[]
+}
+
+// Versões de um pacote, e quantas vezes foram consultadas.
+classe ListaVersoes {
+    itens: VersaoRegistro[]
+    consultas: inteiro
+
+    construtor() {
+        isto.itens = []
+        isto.consultas = 0
+    }
+}
+
+// Fonte com os pacotes guardados em memória, para testes.
+classe FonteMemoria implementa Fonte {
+    // nome → ListaVersoes
+    pacotes: dicionário
+    // nome → motivo do bloqueio
+    bloqueados: dicionário
+
+    construtor() {
+        isto.pacotes = {}
+        isto.bloqueados = {}
+    }
+
+    // Marca o pacote como bloqueado pela Pacoteca.
+    bloquear(nome: texto, motivo: texto) {
+        isto.bloqueados[nome] = motivo
+    }
+
+    adicionarVersao(nome: texto, versao: VersaoRegistro) {
+        se nao isto.pacotes.contem(nome) {
+            isto.pacotes[nome] = ListaVersoes()
+        }
+        var lista: ListaVersoes = isto.pacotes[nome]
+        lista.itens.adicionar(versao)
+    }
+
+    buscarPacote(nome: texto): PacoteRegistro {
+        se nao isto.pacotes.contem(nome) {
+            falhar ErroFonte("não encontrado", verdadeiro)
+        }
+        var pacote = PacoteRegistro(nome, "https://github.com/org/" + nome)
+        se isto.bloqueados.contem(nome) {
+            pacote.bloqueado = verdadeiro
+            pacote.motivoBloqueio = isto.bloqueados[nome]
+        }
+        retorna pacote
+    }
+
+    listarVersoes(nome: texto): VersaoRegistro[] {
+        se nao isto.pacotes.contem(nome) {
+            falhar ErroFonte("não encontrado", verdadeiro)
+        }
+        var lista: ListaVersoes = isto.pacotes[nome]
+        lista.consultas = lista.consultas + 1
+        retorna lista.itens
+    }
+
+    // Quantas vezes as versões do pacote foram listadas.
+    consultas(nome: texto): inteiro {
+        var total: inteiro = 0
+        se isto.pacotes.contem(nome) {
+            var lista: ListaVersoes = isto.pacotes[nome]
+            total = lista.consultas
+        }
+        retorna total
+    }
+}
+
+// Fonte que consulta a pacoteca-api.
+classe FonteRegistro implementa Fonte {
+    registro: ClienteRegistro
+
+    construtor(registro: ClienteRegistro) {
+        isto.registro = registro
+    }
+
+    buscarPacote(nome: texto): PacoteRegistro {
+        tente {
+            retorna isto.registro.buscarPacote(nome)
+        } pegue (erro: ErroRegistro) {
+            falhar ErroFonte(erro.mensagem, erro.codigoStatus == 404)
+        }
+    }
+
+    listarVersoes(nome: texto): VersaoRegistro[] {
+        tente {
+            retorna isto.registro.listarVersoes(nome)
+        } pegue (erro: ErroRegistro) {
+            falhar ErroFonte(erro.mensagem, erro.codigoStatus == 404)
+        }
+    }
+}
+
+// Pacote com a versão escolhida.
+classe Resolvido {
+    nome: texto
+    pacote: PacoteTravado
+    nivelVerificacao: texto
+    // Quem exigiu o pacote e com qual restrição, para mensagens de erro.
+    requeridoPor: texto[]
+
+    construtor(nome: texto, pacote: PacoteTravado, nivelVerificacao: texto) {
+        isto.nome = nome
+        isto.pacote = pacote
+        isto.nivelVerificacao = nivelVerificacao
+        isto.requeridoPor = []
+    }
+}
+
+// Pacotes resolvidos, por nome.
+classe Resultado {
+    // nome → Resolvido
+    resolvidos: dicionário
+
+    construtor() {
+        isto.resolvidos = {}
+    }
+
+    contem(nome: texto): lógico {
+        retorna isto.resolvidos.contem(nome)
+    }
+
+    obter(nome: texto): Resolvido {
+        var resolvido: Resolvido = isto.resolvidos[nome]
+        retorna resolvido
+    }
+
+    // Nomes resolvidos em ordem alfabética.
+    nomes(): texto[] {
+        var chaves: texto[] = isto.resolvidos.chaves()
+        var ordenados: texto[] = chaves.ordenar()
+        retorna ordenados
+    }
+
+    // Converte o resultado em um pacoteca.trava.
+    paraTrava(): Trava {
+        var trava = Trava()
+        var nomes: texto[] = isto.nomes()
+        para cada nome em nomes {
+            var resolvido: Resolvido = isto.resolvidos[nome]
+            trava.definir(nome, resolvido.pacote)
+        }
+        retorna trava
+    }
+}
+
+classe Pendente {
+    nome: texto
+    restricao: texto
+    requerente: texto
+    // Só a raiz e pacotes locais podem usar local://, relativo a `baseLocal`.
+    aceitaLocal: lógico
+    baseLocal: texto
+
+    construtor(nome: texto, restricao: texto, requerente: texto) {
+        isto.nome = nome
+        isto.restricao = restricao
+        isto.requerente = requerente
+        isto.aceitaLocal = falso
+        isto.baseLocal = ""
+    }
+}
+
+funcao nomesOrdenados(mapa: dicionário): texto[] {
+    var chaves: texto[] = mapa.chaves()
+    var ordenados: texto[] = chaves.ordenar()
+    retorna ordenados
+}
+
+funcao textoRestricao(restricao: texto): texto {
+    se restricao.aparar() == "" {
+        retorna "*"
+    }
+    retorna restricao
+}
+
+funcao abreviar(hash: texto): texto {
+    se hash.tamanho() > 12 {
+        retorna hash.subtexto(0, 12)
+    }
+    retorna hash
+}
+
+funcao listarPublicadas(versoes: VersaoRegistro[]): texto {
+    var textos: texto[] = []
+    para cada versao em versoes {
+        se versao.publicada() {
+            textos.adicionar(versao.versao)
+        }
+    }
+    retorna textos.juntar(", ")
+}
+
+funcao versaoSatisfaz(restricao: Restricao, versao: texto): lógico {
+    tente {
+        retorna restricao.satisfaz(analisarVersao(versao))
+    } pegue (erro: ErroVersaoInvalida) {
+        retorna falso
+    }
+    retorna falso
+}
+
+// A maior versão publicada que atende à restrição, preferindo a fixada no pacoteca.trava.
+// Versões suspensas nunca são escolhidas.
+funcao escolherVersao(nome: texto, versoes: VersaoRegistro[], restricao: Restricao, travado: Trava): VersaoRegistro {
+    var candidatas: VersaoRegistro[] = []
+    var publicadas = 0
+    var suspensas = 0
+    para cada versao em versoes {
+        se versao.publicada() {
+            publicadas = publicadas + 1
+            se versaoSatisfaz(restricao, versao.versao) {
+                se versao.nivelVerificacao == "suspenso" {
+                    suspensas = suspensas + 1
+                } senao {
+                    candidatas.adicionar(versao)
+                }
+            }
+        }
+    }
+
+    // Uma versão fixada no pacoteca.trava deve continuar com o mesmo commit no registro.
+    var versaoTravada = ""
+    var fixa: lógico = travado.fixa(nome)
+    se travado.contem(nome) {
+        var travada: PacoteTravado = travado.obter(nome)
+        // Uma trava de outra origem não diz nada sobre a versão do registro.
+        se travada.origem == "" {
+            versaoTravada = travada.versao
+        }
+        para cada versao em versoes {
+            se versao.versao == versaoTravada e versao.publicada() e versao.hashCommit != travada.hashCommit {
+                falhar ErroResolucao("a versão " + travada.versao + " de '" + nome + "' está fixada no commit " + abreviar(travada.hashCommit) + " no " + nomeArquivoTrava() + ", mas o registro informa o commit " + abreviar(versao.hashCommit) + "; versões publicadas são imutáveis, então isso pode indicar adulteração. Verifique antes de remover a entrada do " + nomeArquivoTrava())
+            }
+        }
+    }
+
+    se candidatas.tamanho() == 0 {
+        se publicadas == 0 {
+            falhar ErroResolucao("'" + nome + "' não tem versões publicadas (publique com uma tag: POST /pacotes/" + nome + "/versoes)")
+        }
+        se suspensas > 0 {
+            falhar ErroResolucao("todas as versões de '" + nome + "' que atendem a " + textoRestricao(restricao.original) + " estão suspensas")
+        }
+        falhar ErroResolucao("nenhuma versão publicada de '" + nome + "' atende a " + textoRestricao(restricao.original) + " (disponíveis: " + listarPublicadas(versoes) + ")")
+    }
+
+    para cada candidata em candidatas {
+        se fixa e versaoTravada != "" e candidata.versao == versaoTravada {
+            retorna candidata
+        }
+    }
+
+    var melhor: VersaoRegistro = candidatas[0]
+    var versaoMelhor: Versao = analisarVersao(melhor.versao)
+    para cada candidata em candidatas {
+        var versaoCandidata: Versao = analisarVersao(candidata.versao)
+        se compararVersoes(versaoCandidata, versaoMelhor) > 0 {
+            melhor = candidata
+            versaoMelhor = versaoCandidata
+        }
+    }
+    retorna melhor
+}
+
+funcao pacoteTravadoDe(escolhida: VersaoRegistro, pacote: PacoteRegistro): PacoteTravado {
+    var travado = PacoteTravado(escolhida.versao, escolhida.hashCommit)
+    travado.urlRepositorio = pacote.urlRepositorio
+    travado.tag = escolhida.tagGitHub
+    var realizacoes: texto[] = escolhida.realizacoes
+    para cada realizacao em realizacoes {
+        travado.realizacoes.adicionar(realizacao)
+    }
+    travado.pontoDeEntrada = escolhida.pontoDeEntrada
+    travado.pacoteNpm = escolhida.pacoteNpm
+    var dependencias: texto[] = nomesOrdenados(escolhida.dependencias)
+    para cada dependencia em dependencias {
+        var restricao: texto = escolhida.dependencias[dependencia]
+        travado.dependencias[dependencia] = restricao
+    }
+    retorna travado
+}
+
+// A origem exigida por uma dependência. Falha se ela for inválida ou não for permitida.
+funcao origemExigida(atual: Pendente, exigencia: texto): Origem {
+    se nao ehNomePacoteSeguro(atual.nome) {
+        falhar ErroResolucao(exigencia + ": nome de pacote inválido")
+    }
+    var origem = Origem("", falso)
+    tente {
+        origem = analisarOrigem(atual.restricao, atual.baseLocal)
+    } pegue (erro: ErroOrigem) {
+        falhar ErroResolucao(exigencia + ": " + erro.mensagem)
+    }
+    se origem.ehLocal e nao atual.aceitaLocal {
+        falhar ErroResolucao(exigencia + ": só o projeto e pacotes locais podem depender de " + prefixoLocal())
+    }
+    retorna origem
+}
+
+// Indica se a raiz declara uma origem para o pacote.
+funcao raizDeclaraOrigem(raiz: dicionário, nome: texto): lógico {
+    se nao raiz.contem(nome) {
+        retorna falso
+    }
+    var valor: texto = raiz[nome]
+    retorna ehOrigem(valor)
+}
+
+// O pacote de uma origem. O do GitHub fixado no pacoteca.trava é mantido enquanto a origem
+// declarada for a mesma; o local é sempre relido.
+funcao buscarOrigem(nome: texto, origem: Origem, origens: FonteOrigens, travado: Trava): PacoteTravado {
+    se nao origem.ehLocal e travado.fixa(nome) {
+        var travada: PacoteTravado = travado.obter(nome)
+        se travada.origem == origem.canonica {
+            retorna travada
+        }
+    }
+    retorna origens.buscar(nome, origem)
+}
+
+// Escolhe uma versão para cada pacote alcançável a partir das dependências raiz
+// (nome → restrição).
+//
+// Para cada pacote, escolhe a maior versão publicada que atende à restrição, preferindo a
+// versão fixada em `travado` (o pacoteca.trava) quando ela ainda atende. Como cada pacote é
+// instalado em um único diretório, uma restrição posterior que não aceite a versão já
+// escolhida resulta em ErroConflito.
+//
+// Se `travado` fixa uma versão cujo commit difere do commit publicado no registro, a
+// resolução falha: versões publicadas são imutáveis, então isso indica adulteração.
+//
+// Uma dependência com origem (local:// ou github://) não passa pela `fonte`: o manifesto vem
+// de `origens`. Restrições de versão de outros pacotes precisam aceitar a versão dele. A
+// origem declarada na raiz prevalece sobre a que outros pacotes declaram.
+//
+// Pacotes bloqueados pela Pacoteca não são instalados, nem as dependências deles. A resolução
+// continua, para encontrar todos, e termina com ErroBloqueados, que os lista com o motivo e
+// quem os exige.
+funcao resolver(fonte: Fonte, origens: FonteOrigens, raiz: dicionário, travado: Trava): Resultado {
+    var resultado = Resultado()
+    // nome → PacoteRegistro / ListaVersoes
+    var cachePacotes: dicionário = {}
+    var cacheVersoes: dicionário = {}
+    // Na ordem em que foram encontrados; e por nome (nome → Bloqueado).
+    var bloqueados: Bloqueado[] = []
+    var bloqueadosPorNome: dicionário = {}
+
+    var fila: Pendente[] = []
+    var nomesRaiz: texto[] = nomesOrdenados(raiz)
+    para cada nome em nomesRaiz {
+        var restricaoRaiz: texto = raiz[nome]
+        var pendenteRaiz = Pendente(nome, restricaoRaiz, "pacoteca.jsonc")
+        pendenteRaiz.aceitaLocal = verdadeiro
+        fila.adicionar(pendenteRaiz)
+    }
+
+    var posicao = 0
+    enquanto posicao < fila.tamanho() {
+        var atual: Pendente = fila[posicao]
+        posicao = posicao + 1
+
+        var temOrigem: lógico = ehOrigem(atual.restricao)
+        var exigencia = atual.requerente + " exige " + atual.nome + " " + textoRestricao(atual.restricao)
+        var origem = Origem("", falso)
+        var restricao = Restricao("")
+        se temOrigem {
+            origem = origemExigida(atual, exigencia)
+        } senao {
+            tente {
+                restricao = analisarRestricao(atual.restricao)
+            } pegue (erro: ErroRestricaoInvalida) {
+                falhar ErroResolucao(atual.requerente + " exige '" + atual.nome + "': " + erro.mensagem)
+            }
+        }
+
+        se bloqueadosPorNome.contem(atual.nome) {
+            var jaBloqueado: Bloqueado = bloqueadosPorNome[atual.nome]
+            jaBloqueado.exigidoPor(exigencia, atual.requerente)
+        } senao {
+            se resultado.contem(atual.nome) {
+                var escolhido: Resolvido = resultado.obter(atual.nome)
+                escolhido.requeridoPor.adicionar(exigencia)
+                var versaoEscolhida: texto = escolhido.pacote.versao
+                var origemEscolhida: texto = escolhido.pacote.origem
+                var atendida = falso
+                se temOrigem {
+                    atendida = origemEscolhida == origem.canonica ou raizDeclaraOrigem(raiz, atual.nome)
+                } senao {
+                    atendida = versaoSatisfaz(restricao, versaoEscolhida)
+                }
+                se nao atendida {
+                    se origemEscolhida != "" {
+                        versaoEscolhida = versaoEscolhida + " (" + origemEscolhida + ")"
+                    }
+                    falhar ErroConflito(atual.nome, versaoEscolhida, escolhido.requeridoPor)
+                }
+            } senao {
+                var travadoEscolhido = PacoteTravado("", "")
+                var nivel = ""
+                // O pacote foi bloqueado: não entra no resultado, nem as dependências dele.
+                var ignorar = falso
+                se temOrigem {
+                    tente {
+                        travadoEscolhido = buscarOrigem(atual.nome, origem, origens, travado)
+                    } pegue (erro: ErroOrigem) {
+                        falhar ErroResolucao(exigencia + ": " + erro.mensagem)
+                    }
+                } senao {
+                    se nao cachePacotes.contem(atual.nome) {
+                        tente {
+                            cachePacotes[atual.nome] = fonte.buscarPacote(atual.nome)
+                        } pegue (erro: ErroFonte) {
+                            se erro.ausente {
+                                falhar ErroResolucao("pacote '" + atual.nome + "' (" + exigencia + ") não encontrado no registro: " + erro.mensagem)
+                            }
+                            falhar ErroResolucao("não foi possível consultar o pacote '" + atual.nome + "' (" + exigencia + "): " + erro.mensagem)
+                        }
+                    }
+                    var pacote: PacoteRegistro = cachePacotes[atual.nome]
+
+                    se pacote.bloqueado {
+                        var novoBloqueado = Bloqueado(atual.nome, pacote.motivo())
+                        novoBloqueado.exigidoPor(exigencia, atual.requerente)
+                        bloqueados.adicionar(novoBloqueado)
+                        bloqueadosPorNome[atual.nome] = novoBloqueado
+                        ignorar = verdadeiro
+                    } senao {
+                        se nao cacheVersoes.contem(atual.nome) {
+                            tente {
+                                var lista = ListaVersoes()
+                                lista.itens = fonte.listarVersoes(atual.nome)
+                                cacheVersoes[atual.nome] = lista
+                            } pegue (erro: ErroFonte) {
+                                falhar ErroResolucao("erro ao listar versões de '" + atual.nome + "': " + erro.mensagem)
+                            }
+                        }
+                        var listaVersoes: ListaVersoes = cacheVersoes[atual.nome]
+                        var versoes: VersaoRegistro[] = listaVersoes.itens
+
+                        var escolhida = VersaoRegistro("")
+                        tente {
+                            escolhida = escolherVersao(atual.nome, versoes, restricao, travado)
+                        } pegue (erro: ErroResolucao) {
+                            falhar ErroResolucao(exigencia + ": " + erro.mensagem)
+                        }
+                        travadoEscolhido = pacoteTravadoDe(escolhida, pacote)
+                        nivel = escolhida.nivelVerificacao
+                    }
+                }
+
+                se nao ignorar {
+                    var resolvido = Resolvido(atual.nome, travadoEscolhido, nivel)
+                    resolvido.requeridoPor.adicionar(exigencia)
+                    resultado.resolvidos[atual.nome] = resolvido
+
+                    var dependencias: texto[] = nomesOrdenados(travadoEscolhido.dependencias)
+                    para cada dependencia em dependencias {
+                        var restricaoDependencia: texto = travadoEscolhido.dependencias[dependencia]
+                        var pendente = Pendente(dependencia, restricaoDependencia, atual.nome + "@" + travadoEscolhido.versao)
+                        pendente.aceitaLocal = origem.ehLocal
+                        pendente.baseLocal = origem.diretorio
+                        fila.adicionar(pendente)
+                    }
+                }
+            }
+        }
+    }
+
+    se bloqueados.tamanho() > 0 {
+        falhar ErroBloqueados(bloqueados)
+    }
+    retorna resultado
+}

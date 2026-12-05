@@ -1,0 +1,890 @@
+// Comandos da linha de comando: iniciar, instalar, atualizar, remover, executar, ambiente, buscar, info, autenticar, publicar,
+// sincronizar, publicar-versao e atualizar-se.
+//
+// Porte de interno/comandos do pacote-go, que usa a biblioteca cobra. Aqui as opções são
+// analisadas por Cli.executar(), que recebe os argumentos e devolve o código de saída. A
+// URL da API, o diretório do projeto e o diretório pessoal são campos, para que os testes
+// rodem a linha de comando no mesmo processo.
+
+importar { PacoteRegistro, VersaoRegistro, PacotecaJsonc, lerPacotecaJsonc, nomeManifesto } de "./modelos"
+importar { ErroJsonc } de "./jsonc"
+importar { novoManifesto, gravarManifesto, ehNomeManifestoValido, nomeProjetoPadrao } de "./manifesto"
+importar { ClienteRegistro, ErroRegistro } de "./registro"
+importar { FonteRegistro } de "./resolvedor"
+importar { Instalador, OpcoesInstalacao } de "./instalador"
+importar { Executavel, encontrarProjeto, listarExecutaveis, encontrarExecutavel, executarComandoInstalado, interpretadorPadrao, gravarAtalhos } de "./executaveis"
+importar { escolherShell, codigoAtivar, instrucoesAtivar, ambienteAtivo, comandoShell, abrirShell, ComandoShell } de "./ambiente"
+importar { salvarToken, carregarToken, RetornoAutenticacao, abrirNavegador } de "./autenticacao"
+importar { Terminal, terminalSemCores, removerEstilos } de "./terminal"
+importar { urlUltimoLancamentoPadrao, buscarUltimaVersao, versaoDaTag, validarVersao, compararTextosVersao, executavelInstalado, substituirExecutavel } de "./autoatualizacao"
+
+classe ErroCli herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+// Versão deste programa.
+funcao versaoPrograma(): texto {
+    retorna "0.3.0"
+}
+
+funcao urlApiPadrao(): texto {
+    retorna "https://api.pacoteca.net"
+}
+
+// Quantidade de caracteres (não de bytes) de um texto UTF-8. Conta a partir da codificação de
+// URL, em que os bytes de continuação (0x80 a 0xBF) aparecem como %8X a %BX, porque tamanho()
+// conta bytes ou caracteres conforme a versão do delegua-llvm.
+funcao larguraTexto(valor: texto): inteiro {
+    var rede = importar("rede")
+    var codificado: texto = rede.codificarComponenteUrl(valor)
+    var largura: inteiro = 0
+    var i = 0
+    enquanto i < codificado.tamanho() {
+        var caractere: texto = codificado[i]
+        se caractere == "%" e i + 1 < codificado.tamanho() {
+            var digito: texto = codificado[i + 1]
+            se nao "89AB".inclui(digito) {
+                largura = largura + 1
+            }
+            i = i + 3
+        } senao {
+            largura = largura + 1
+            i = i + 1
+        }
+    }
+    retorna largura
+}
+
+// Completa `valor` com espaços à direita até `largura` caracteres (como %-20s no Go).
+funcao preencher(valor: texto, largura: inteiro): texto {
+    var resultado = valor
+    var atual: inteiro = larguraTexto(valor)
+    enquanto atual < largura {
+        resultado = resultado + " "
+        atual = atual + 1
+    }
+    retorna resultado
+}
+
+funcao repetir(valor: texto, vezes: inteiro): texto {
+    var resultado = ""
+    para (var i = 0; i < vezes; i = i + 1) {
+        resultado = resultado + valor
+    }
+    retorna resultado
+}
+
+// Equivale a ^v?[0-9][0-9A-Za-z.+-]{0,127}$, a validação de tags da pacoteca-api.
+funcao ehTagValida(tag: texto): lógico {
+    var resto = tag
+    se resto.comecaCom("v") {
+        resto = resto.subtexto(1, resto.tamanho())
+    }
+    se resto.tamanho() == 0 ou resto.tamanho() > 128 {
+        retorna falso
+    }
+    var primeiro: texto = resto[0]
+    se nao "0123456789".inclui(primeiro) {
+        retorna falso
+    }
+    var permitidos = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+-"
+    para (var i = 1; i < resto.tamanho(); i = i + 1) {
+        var caractere: texto = resto[i]
+        se nao permitidos.inclui(caractere) {
+            retorna falso
+        }
+    }
+    retorna verdadeiro
+}
+
+// Argumentos de um comando: posicionais e opções (--nome valor, --nome=valor, -n valor).
+classe ArgumentosComando {
+    comando: texto
+    posicionais: texto[]
+    // nome longo da opção → valor ("verdadeiro" para opções sem valor)
+    opcoes: dicionário
+    pedeAjuda: lógico
+
+    construtor(comando: texto) {
+        isto.comando = comando
+        isto.posicionais = []
+        isto.opcoes = {}
+        isto.pedeAjuda = falso
+    }
+
+    tem(nome: texto): lógico {
+        retorna isto.opcoes.contem(nome)
+    }
+
+    valor(nome: texto): texto {
+        se nao isto.opcoes.contem(nome) {
+            retorna ""
+        }
+        var valor: texto = isto.opcoes[nome]
+        retorna valor
+    }
+}
+
+// Opções aceitas por um comando: "nome:curto:valor" (valor: "s" se recebe valor, "n" se é
+// apenas um indicador).
+funcao opcoesDoComando(comando: texto): texto[] {
+    se comando == "iniciar" {
+        retorna ["nome:n:s"]
+    }
+    se comando == "instalar" {
+        retorna ["realizacao:r:s", "congelado::n"]
+    }
+    se comando == "atualizar" {
+        retorna ["realizacao:r:s"]
+    }
+    se comando == "executar" {
+        retorna ["diretorio:d:s"]
+    }
+    se comando == "ambiente" {
+        retorna ["diretorio:d:s", "shell:s:s"]
+    }
+    se comando == "buscar" {
+        retorna ["realizacao:r:s"]
+    }
+    se comando == "autenticar" {
+        retorna ["token::s"]
+    }
+    se comando == "publicar-versao" {
+        retorna ["pacote:p:s"]
+    }
+    se comando == "atualizar-se" {
+        retorna ["versao::s", "verificar::n", "diretorio:d:s"]
+    }
+    var nenhuma: texto[] = []
+    retorna nenhuma
+}
+
+// Especificação da opção `nome` (longo, ou curto se `curta`) do comando; "" se não existe.
+funcao especificacaoOpcao(comando: texto, nome: texto, curta: lógico): texto {
+    var especificacoes: texto[] = opcoesDoComando(comando)
+    para cada especificacao em especificacoes {
+        var partes: texto[] = especificacao.dividir(":")
+        var longo: texto = partes[0]
+        var curto: texto = partes[1]
+        se (curta e curto != "" e curto == nome) ou (nao curta e longo == nome) {
+            retorna especificacao
+        }
+    }
+    retorna ""
+}
+
+funcao analisarArgumentos(comando: texto, argumentos: texto[]): ArgumentosComando {
+    var resultado = ArgumentosComando(comando)
+    var i = 0
+    enquanto i < argumentos.tamanho() {
+        var argumento: texto = argumentos[i]
+        i = i + 1
+        se comando == "executar" e resultado.posicionais.tamanho() > 0 {
+            // Depois do nome do comando, tudo é repassado a ele.
+            resultado.posicionais.adicionar(argumento)
+        } senao {
+            se argumento == "--help" ou argumento == "-h" {
+                resultado.pedeAjuda = verdadeiro
+            } senao {
+                se argumento == "--" {
+                    enquanto i < argumentos.tamanho() {
+                        var restante: texto = argumentos[i]
+                        resultado.posicionais.adicionar(restante)
+                        i = i + 1
+                    }
+                } senao {
+                    se argumento.comecaCom("-") e argumento.tamanho() > 1 {
+                        var curta: lógico = nao argumento.comecaCom("--")
+                        var nome = ""
+                        se curta {
+                            nome = argumento.subtexto(1, argumento.tamanho())
+                        } senao {
+                            nome = argumento.subtexto(2, argumento.tamanho())
+                        }
+                        var valorEmbutido = ""
+                        var temValorEmbutido = falso
+                        var posicaoIgual: inteiro = nome.encontrar("=")
+                        se posicaoIgual >= 0 {
+                            valorEmbutido = nome.subtexto(posicaoIgual + 1, nome.tamanho())
+                            nome = nome.subtexto(0, posicaoIgual)
+                            temValorEmbutido = verdadeiro
+                        }
+                        var especificacao = especificacaoOpcao(comando, nome, curta)
+                        se especificacao == "" {
+                            falhar ErroCli("opção desconhecida: " + argumento)
+                        }
+                        var partes: texto[] = especificacao.dividir(":")
+                        var longo: texto = partes[0]
+                        var tipoValor: texto = partes[2]
+                        se tipoValor == "s" {
+                            se temValorEmbutido {
+                                resultado.opcoes[longo] = valorEmbutido
+                            } senao {
+                                se i >= argumentos.tamanho() {
+                                    falhar ErroCli("a opção " + argumento + " precisa de um valor")
+                                }
+                                var valor: texto = argumentos[i]
+                                resultado.opcoes[longo] = valor
+                                i = i + 1
+                            }
+                        } senao {
+                            se temValorEmbutido {
+                                falhar ErroCli("a opção " + argumento + " não recebe valor")
+                            }
+                            resultado.opcoes[longo] = "verdadeiro"
+                        }
+                    } senao {
+                        resultado.posicionais.adicionar(argumento)
+                    }
+                }
+            }
+        }
+    }
+    retorna resultado
+}
+
+funcao ajudaGeral(): texto {
+    retorna "pacote é o cliente oficial do registro de pacotes Delégua.\n\nPermite instalar, buscar, publicar e gerenciar pacotes para todas as\nrealizações da linguagem: node, llvm e cgd.\n\nUso:\n  pacote <comando> [argumentos] [opções]\n\nComandos:\n  iniciar          Cria um pacoteca.jsonc no diretório atual\n  instalar         Instala pacotes Delégua\n  atualizar        Atualiza as dependências dentro do que o pacoteca.jsonc permite\n  remover          Remove uma dependência do projeto\n  executar         Executa um comando de um pacote instalado\n  ambiente         Põe os comandos dos pacotes instalados no PATH do shell\n  buscar           Busca pacotes no registro\n  info             Exibe informações detalhadas de um pacote\n  autenticar       Autentica com o GitHub para operações de publicação\n  publicar         Registra um repositório GitHub como pacote Delégua\n  sincronizar      Re-busca o pacoteca.jsonc e atualiza os metadados no registro\n  publicar-versao  Publica uma versão do pacote a partir de uma tag do repositório\n  atualizar-se     Atualiza o próprio pacote para a versão mais recente\n\nOpções:\n  -v, --version    Exibe a versão do pacote\n\nUse \"pacote <comando> --help\" para mais informações sobre um comando."
+}
+
+funcao ajudaComando(comando: texto): texto {
+    se comando == "iniciar" {
+        retorna "Cria um pacoteca.jsonc no diretório atual.\n\nUso:\n  pacote iniciar [opções]\n\nOpções:\n  -n, --nome <nome>  nome do projeto (padrão: nome do diretório)\n\nExemplos:\n  pacote iniciar\n  pacote iniciar --nome meu-projeto"
+    }
+    se comando == "instalar" {
+        retorna "Instala pacotes Delégua a partir do registro.\n\nSem argumentos, instala as dependências declaradas no pacoteca.jsonc local e as\ndependências delas. Com o nome de um pacote, instala aquele pacote (e as dependências\ndele), opcionalmente com uma restrição de versão, e o acrescenta às dependências do\npacoteca.jsonc (criado, como em \"pacote iniciar\", se não existir).\n\nAs versões escolhidas, com o commit exato de cada uma, ficam no pacoteca.trava.\nInstalações seguintes reutilizam essas versões enquanto elas atenderem ao pacoteca.jsonc.\nVersione o pacoteca.trava junto com o projeto.\n\nRestrições aceitas: 1.2.3, ^1.2.0, ~1.2.0, >=1.0.0 <2.0.0, 1.x, *, ^1.0.0 || ^2.0.0\n\nNo lugar da restrição, uma dependência pode indicar de onde o pacote vem:\n  local://caminho/do/pacote               diretório local (relativo à raiz do projeto)\n  github://dono/repositorio[#referencia]  GitHub; referencia é uma tag, ramo ou commit\n\nUso:\n  pacote instalar [nome[@restricao]] [opções]\n\nOpções:\n  -r, --realizacao <nome>  realização alvo: node, llvm ou cgd (padrão: as do pacoteca.jsonc; sem elas, todas)\n      --congelado          falha se o pacoteca.trava precisar mudar, em vez de atualizá-lo\n\nExemplos:\n  pacote instalar\n  pacote instalar matematica\n  pacote instalar matematica@^1.2.0\n  pacote instalar matematica --realizacao llvm\n  pacote instalar liquido@github://DesignLiquido/liquido-delegua\n  pacote instalar --congelado          # em CI: falha se o pacoteca.trava precisar mudar"
+    }
+    se comando == "atualizar" {
+        retorna "Atualiza as dependências para a versão mais recente que o pacoteca.jsonc permite (ou, para\ndependências github://, para o commit mais recente da tag ou do ramo), e o pacoteca.trava.\n\nSem argumentos, atualiza todas. Com o nome de um pacote, só aquele.\n\nUso:\n  pacote atualizar [nome] [opções]\n\nOpções:\n  -r, --realizacao <nome>  realização alvo: node, llvm ou cgd (padrão: as do pacoteca.jsonc; sem elas, todas)"
+    }
+    se comando == "remover" {
+        retorna "Remove uma dependência do pacoteca.jsonc e do pacoteca.trava, e apaga de pacotes/ o que só ela\nusava. Diretórios com alterações locais são mantidos.\n\nUso:\n  pacote remover <nome>"
+    }
+    se comando == "executar" {
+        retorna "Executa um comando de um pacote instalado em pacotes/.\n\nSem argumentos, lista os comandos disponíveis. Os argumentos depois do nome do comando\nsão repassados a ele.\n\nO comando roda no diretório atual, com o interpretador da variável PACOTE_INTERPRETADOR;\nsem ela, com o deldel, se estiver no PATH, e senão com o delegua.\n\nUso:\n  pacote executar [opções] [comando] [argumentos]\n\nOpções:\n  -d, --diretorio <caminho>  projeto onde procurar os pacotes (padrão: diretório atual e seus pais)\n\nExemplos:\n  pacote executar\n  pacote executar liquido servir"
+    }
+    se comando == "ambiente" {
+        retorna "Põe os comandos dos pacotes instalados (pacotes/.bin) no PATH do shell.\n\nSem subcomando, mostra o projeto, se o ambiente está ativo, os comandos e como ativá-lo.\n\nSubcomandos:\n  ativar  escreve o código que ativa o ambiente, para o shell avaliar\n  shell   abre um shell novo com o ambiente ativado (exit para sair)\n\nNo shell ativado, desativar desfaz o ambiente. O pacote instalar também grava os scripts\npacotes/.bin/ativar (sh, bash, zsh), ativar.ps1 (PowerShell) e ativar.bat (cmd.exe).\n\nUso:\n  pacote ambiente [ativar|shell] [opções]\n\nOpções:\n  -d, --diretorio <caminho>  projeto (padrão: diretório atual e seus pais)\n  -s, --shell <nome>         sh, bash, zsh, powershell, pwsh ou cmd (padrão: o detectado)\n\nExemplos:\n  eval \"$(pacote ambiente ativar)\"\n  pacote ambiente ativar --shell powershell | Out-String | Invoke-Expression\n  pacote ambiente shell"
+    }
+    se comando == "buscar" {
+        retorna "Lista pacotes disponíveis no registro pacoteca.\n\nSem argumentos, lista todos os pacotes. Com --realizacao, filtra por realização.\n\nUso:\n  pacote buscar [opções]\n\nOpções:\n  -r, --realizacao <nome>  filtrar por realização: node, llvm ou cgd\n\nExemplos:\n  pacote buscar\n  pacote buscar --realizacao node\n  pacote buscar --realizacao llvm"
+    }
+    se comando == "info" {
+        retorna "Exibe informações detalhadas de um pacote.\n\nUso:\n  pacote info <nome>"
+    }
+    se comando == "autenticar" {
+        retorna "Abre o navegador para autenticação via GitHub OAuth.\n\nApós autenticar, o token é salvo em ~/.delegua/token e usado automaticamente\nnos comandos que exigem autenticação (publicar, sincronizar).\n\nPara fornecer um token diretamente:\n  pacote autenticar --token <jwt>"
+    }
+    se comando == "publicar" {
+        retorna "Lê o pacoteca.jsonc do repositório informado e o registra no pacoteca.\n\nO repositório deve conter um arquivo pacoteca.jsonc na raiz.\nVocê precisa ter permissão de escrita (push) no repositório.\n\nUso:\n  pacote publicar <url-repositorio>\n\nExemplo:\n  pacote publicar https://github.com/minha-org/meu-pacote"
+    }
+    se comando == "atualizar-se" {
+        retorna "Atualiza o próprio pacote para a versão mais recente publicada no GitHub, ou para a\nversão informada com --versao.\n\nO executável substituído é o primeiro pacote do PATH, ou o de --diretorio. O download e\na verificação do SHA-256 ficam com o script de instalação da versão (instalar.ps1 no\nWindows, instalar.sh nos demais sistemas), que precisa do PowerShell ou de curl/wget.\n\nUso:\n  pacote atualizar-se [opções]\n\nOpções:\n      --versao <versao>      instala esta versão (também uma anterior à atual)\n      --verificar            só informa se há uma versão mais recente\n  -d, --diretorio <caminho>  diretório da instalação (padrão: o do pacote no PATH)\n\nExemplos:\n  pacote atualizar-se\n  pacote atualizar-se --verificar\n  pacote atualizar-se --versao 0.2.1"
+    }
+    se comando == "sincronizar" {
+        retorna "Re-busca o pacoteca.jsonc e atualiza os metadados no registro.\n\nUso:\n  pacote sincronizar <nome>"
+    }
+    retorna "Publica uma versão instalável de um pacote já registrado (pacote publicar).\n\nA tag precisa existir no repositório GitHub do pacote (envie-a com git push --tags).\nO registro lê o pacoteca.jsonc no commit da tag, que deve declarar a versão\ncorrespondente: a tag v1.2.0 (ou 1.2.0) publica a versão \"1.2.0\". A versão fica\nfixada a esse commit e passa por análise de segurança.\n\nVersões publicadas são imutáveis: para corrigir algo, publique uma nova versão.\n\nO nome do pacote é lido do pacoteca.jsonc do diretório atual, ou informado com --pacote.\n\nUso:\n  pacote publicar-versao <tag> [opções]\n\nOpções:\n  -p, --pacote <nome>  nome do pacote (padrão: campo 'nome' do pacoteca.jsonc local)\n\nExemplos:\n  git tag v1.2.0 && git push origin v1.2.0\n  pacote publicar-versao v1.2.0\n  pacote publicar-versao v1.2.0 --pacote matematica"
+}
+
+funcao ehComando(nome: texto): lógico {
+    var comandos: texto[] = ["iniciar", "instalar", "atualizar", "remover", "executar", "ambiente", "buscar", "info", "autenticar", "publicar", "sincronizar", "publicar-versao", "atualizar-se"]
+    para cada comando em comandos {
+        se comando == nome {
+            retorna verdadeiro
+        }
+    }
+    retorna falso
+}
+
+// Comandos que precisam de pelo menos um argumento posicional.
+funcao exigeArgumento(comando: texto): lógico {
+    var comandos: texto[] = ["remover", "info", "publicar", "sincronizar", "publicar-versao"]
+    para cada nome em comandos {
+        se nome == comando {
+            retorna verdadeiro
+        }
+    }
+    retorna falso
+}
+
+// Nível de verificação colorido: verde se aprovado, amarelo em análise, vermelho nos demais.
+funcao estiloVerificacao(t: Terminal, nivel: texto): texto {
+    se nivel == "verificado" ou nivel == "certificado" {
+        retorna t.verde(nivel)
+    }
+    se nivel == "em_analise" ou nivel == "pendente" {
+        retorna t.amarelo(nivel)
+    }
+    retorna t.vermelho(nivel)
+}
+
+funcao formatarRealizacoes(realizacoes: texto[]): texto {
+    retorna realizacoes.juntar(",")
+}
+
+classe Cli {
+    // URL base da pacoteca-api (variável PACOTECA_URL, ou urlApiPadrao()).
+    urlApi: texto
+    // Raiz do projeto ("" para o diretório atual).
+    diretorio: texto
+    // Diretório pessoal, onde fica ~/.delegua/token.
+    pessoal: texto
+    // Repassa --quiet ao git.
+    gitSilencioso: lógico
+    // Tempo máximo de espera pelo retorno do login, em milissegundos.
+    limiteAutenticacaoMs: inteiro
+    // Código de saída do comando iniciado por `executar`.
+    codigoExecutado: inteiro
+    // A saída padrão é um terminal (e não um canal ou arquivo).
+    saidaInterativa: lógico
+    // API do GitHub com o lançamento mais recente do pacote (atualizar-se).
+    urlLancamentos: texto
+
+    // Toda a saída padrão e de erro; `imprimir` também a escreve no terminal.
+    textoSaida: texto
+    textoErros: texto
+    imprimir: lógico
+    // Cores e barra de progresso (sem cores por padrão; pacote.delegua usa detectarTerminal()).
+    terminal: Terminal
+
+    construtor(urlApi: texto, diretorio: texto, pessoal: texto) {
+        isto.urlApi = urlApi
+        isto.diretorio = diretorio
+        isto.pessoal = pessoal
+        isto.gitSilencioso = falso
+        isto.limiteAutenticacaoMs = 120000
+        isto.codigoExecutado = 0
+        isto.saidaInterativa = falso
+        isto.urlLancamentos = urlUltimoLancamentoPadrao()
+        isto.textoSaida = ""
+        isto.textoErros = ""
+        isto.imprimir = verdadeiro
+        isto.terminal = terminalSemCores()
+    }
+
+    // `linha` pode ter estilos do terminal; textoSaida guarda o texto sem eles.
+    saida(linha: texto) {
+        isto.textoSaida = isto.textoSaida + removerEstilos(linha) + "\n"
+        se isto.imprimir {
+            isto.terminal.esconderProgresso()
+            escreva(linha)
+        }
+    }
+
+    erro(linha: texto) {
+        var processo = importar("processo")
+        isto.textoErros = isto.textoErros + linha + "\n"
+        se isto.imprimir {
+            isto.terminal.esconderProgresso()
+            processo.escreverErro(isto.terminal.linhaErro(linha))
+        }
+    }
+
+    clienteRegistro(comToken: lógico): ClienteRegistro {
+        var token = ""
+        se comToken {
+            token = carregarToken(isto.pessoal)
+        }
+        retorna ClienteRegistro(isto.urlApi, token)
+    }
+
+    // Executa a linha de comando e devolve o código de saída (0 em sucesso).
+    executar(argumentos: texto[]): inteiro {
+        se argumentos.tamanho() == 0 {
+            isto.saida(isto.terminal.ajuda(ajudaGeral()))
+            retorna 0
+        }
+        var comando: texto = argumentos[0]
+        se comando == "--help" ou comando == "-h" ou comando == "ajuda" ou comando == "help" {
+            isto.saida(isto.terminal.ajuda(ajudaGeral()))
+            retorna 0
+        }
+        se comando == "--version" ou comando == "-v" ou comando == "versao" {
+            isto.saida(isto.terminal.negrito("pacote") + " " + versaoPrograma())
+            retorna 0
+        }
+        se nao ehComando(comando) {
+            isto.erro("Erro: comando desconhecido \"" + comando + "\" para \"pacote\"")
+            isto.erro("Use \"pacote --help\" para ver os comandos.")
+            retorna 1
+        }
+
+        var restantes: texto[] = []
+        para (var i = 1; i < argumentos.tamanho(); i = i + 1) {
+            var argumento: texto = argumentos[i]
+            restantes.adicionar(argumento)
+        }
+
+        isto.codigoExecutado = 0
+        tente {
+            var analisados = analisarArgumentos(comando, restantes)
+            se analisados.pedeAjuda {
+                isto.saida(isto.terminal.ajuda(ajudaComando(comando)))
+                retorna 0
+            }
+            // Sem o argumento obrigatório, a ajuda do comando diz mais que a contagem de
+            // argumentos. Sai com 1, porque o comando não foi executado.
+            se analisados.posicionais.tamanho() == 0 e exigeArgumento(comando) {
+                isto.saida(isto.terminal.ajuda(ajudaComando(comando)))
+                retorna 1
+            }
+            isto.executarComando(analisados)
+        } pegue (erro: Excecao) {
+            isto.erro("Erro: " + erro.mensagem)
+            retorna 1
+        }
+        retorna isto.codigoExecutado
+    }
+
+    exigirPosicionais(argumentos: ArgumentosComando, minimo: inteiro, maximo: inteiro) {
+        var quantidade: inteiro = argumentos.posicionais.tamanho()
+        se quantidade < minimo ou quantidade > maximo {
+            se minimo == maximo {
+                falhar ErroCli("\"pacote " + argumentos.comando + "\" espera " + texto(minimo) + " argumento(s), recebeu " + texto(quantidade))
+            }
+            falhar ErroCli("\"pacote " + argumentos.comando + "\" aceita no máximo " + texto(maximo) + " argumento(s), recebeu " + texto(quantidade))
+        }
+    }
+
+    executarComando(argumentos: ArgumentosComando) {
+        var comando = argumentos.comando
+        se comando == "iniciar" {
+            isto.exigirPosicionais(argumentos, 0, 0)
+            isto.iniciar(argumentos.valor("nome"))
+            retorna
+        }
+        se comando == "instalar" {
+            isto.exigirPosicionais(argumentos, 0, 1)
+            isto.instalar(argumentos)
+            retorna
+        }
+        se comando == "atualizar" {
+            isto.exigirPosicionais(argumentos, 0, 1)
+            isto.instalar(argumentos)
+            retorna
+        }
+        se comando == "remover" {
+            isto.exigirPosicionais(argumentos, 1, 1)
+            isto.instalar(argumentos)
+            retorna
+        }
+        se comando == "executar" {
+            isto.executarInstalado(argumentos)
+            retorna
+        }
+        se comando == "ambiente" {
+            isto.exigirPosicionais(argumentos, 0, 1)
+            isto.ambiente(argumentos)
+            retorna
+        }
+        se comando == "buscar" {
+            isto.exigirPosicionais(argumentos, 0, 1)
+            isto.buscar(argumentos.valor("realizacao"))
+            retorna
+        }
+        se comando == "info" {
+            isto.exigirPosicionais(argumentos, 1, 1)
+            var nomeInfo: texto = argumentos.posicionais[0]
+            isto.info(nomeInfo)
+            retorna
+        }
+        se comando == "autenticar" {
+            isto.exigirPosicionais(argumentos, 0, 0)
+            isto.autenticar(argumentos.valor("token"))
+            retorna
+        }
+        se comando == "publicar" {
+            isto.exigirPosicionais(argumentos, 1, 1)
+            var url: texto = argumentos.posicionais[0]
+            isto.publicar(url)
+            retorna
+        }
+        se comando == "sincronizar" {
+            isto.exigirPosicionais(argumentos, 1, 1)
+            var nomeSincronizar: texto = argumentos.posicionais[0]
+            isto.sincronizar(nomeSincronizar)
+            retorna
+        }
+        se comando == "atualizar-se" {
+            isto.exigirPosicionais(argumentos, 0, 0)
+            isto.atualizarSe(argumentos)
+            retorna
+        }
+        isto.exigirPosicionais(argumentos, 1, 1)
+        var tag: texto = argumentos.posicionais[0]
+        isto.publicarVersao(tag, argumentos.valor("pacote"))
+    }
+
+    iniciar(nomePedido: texto) {
+        var arquivos = importar("arquivos")
+        var caminho: texto = arquivos.juntarCaminhos(isto.diretorio, nomeManifesto())
+        se arquivos.existe(caminho) {
+            falhar ErroCli("já existe um " + nomeManifesto() + " neste diretório")
+        }
+        var nome = nomePedido
+        se nome == "" {
+            nome = nomeProjetoPadrao(isto.diretorio)
+        }
+        se nao ehNomeManifestoValido(nome) {
+            falhar ErroCli("nome inválido: \"" + nome + "\" (use letras sem acento, números, '-' e '_'; informe outro com --nome)")
+        }
+        gravarManifesto(novoManifesto(nome), caminho)
+        isto.saida(isto.terminal.sucesso(nomeManifesto() + " criado para '" + isto.terminal.nome(nome) + "'."))
+    }
+
+    // Comandos instalar, atualizar e remover.
+    instalar(argumentos: ArgumentosComando) {
+        var opcoes = OpcoesInstalacao()
+        opcoes.realizacao = argumentos.valor("realizacao")
+        opcoes.congelado = argumentos.tem("congelado")
+        opcoes.diretorio = isto.diretorio
+
+        var instalador = Instalador(FonteRegistro(isto.clienteRegistro(falso)), opcoes)
+        // Com a barra de progresso, o git não imprime o progresso dele.
+        instalador.git.silencioso = isto.gitSilencioso ou isto.terminal.cores
+        instalador.imprimir = isto.imprimir
+        instalador.terminal = isto.terminal
+        tente {
+            var especificacao = ""
+            se argumentos.posicionais.tamanho() > 0 {
+                especificacao = argumentos.posicionais[0]
+            }
+            se argumentos.comando == "atualizar" {
+                instalador.atualizar(especificacao)
+            } senao {
+                se argumentos.comando == "remover" {
+                    instalador.removerPacote(especificacao)
+                } senao {
+                    se argumentos.posicionais.tamanho() == 0 {
+                        instalador.instalarDependencias()
+                    } senao {
+                        instalador.instalarPacote(especificacao)
+                    }
+                }
+            }
+        } finalmente {
+            // A saída do instalador faz parte da saída do comando.
+            isto.textoSaida = isto.textoSaida + instalador.textoSaida
+        }
+    }
+
+    // Raiz do projeto: a de --diretorio, ou a do diretório do projeto ou um dos pais dele.
+    projetoComPacotes(argumentos: ArgumentosComando): texto {
+        var arquivos = importar("arquivos")
+        var inicio: texto = argumentos.valor("diretorio")
+        se inicio == "" {
+            inicio = isto.diretorio
+        }
+        se inicio == "" {
+            inicio = arquivos.diretorioAtual()
+        }
+        var projeto: texto = encontrarProjeto(inicio)
+        se projeto == "" {
+            falhar ErroCli("nenhum diretório pacotes/ encontrado; instale os pacotes com \"pacote instalar\"")
+        }
+        retorna projeto
+    }
+
+    ambiente(argumentos: ArgumentosComando) {
+        var projeto: texto = isto.projetoComPacotes(argumentos)
+        var shell: texto = escolherShell(argumentos.valor("shell"))
+        var subcomando = ""
+        se argumentos.posicionais.tamanho() > 0 {
+            subcomando = argumentos.posicionais[0]
+        }
+        se subcomando != "" e subcomando != "ativar" e subcomando != "shell" {
+            falhar ErroCli("subcomando desconhecido: \"" + subcomando + "\" (use ativar ou shell)")
+        }
+        // Scripts em dia com o projeto, mesmo que ele tenha mudado de lugar.
+        gravarAtalhos(projeto)
+
+        se subcomando == "ativar" {
+            se isto.saidaInterativa {
+                // No terminal, o código não teria efeito: mostra como usá-lo.
+                isto.saida("Para ativar o ambiente neste shell, use um destes:")
+                var linhasAtivar: texto[] = instrucoesAtivar(shell, projeto)
+                para cada linha em linhasAtivar {
+                    isto.saida("  " + isto.terminal.ciano(linha))
+                }
+                retorna
+            }
+            isto.saida(codigoAtivar(shell, projeto))
+            retorna
+        }
+        se subcomando == "shell" {
+            se ambienteAtivo(projeto) {
+                isto.erro("Aviso: o ambiente deste projeto já está ativo; abrindo outro shell.")
+            }
+            var comando: ComandoShell = comandoShell(shell, projeto)
+            isto.saida(isto.terminal.sucesso("Ambiente de " + isto.terminal.nome(projeto) + " ativo em um novo " + shell + ". Use exit para sair."))
+            isto.codigoExecutado = abrirShell(comando, projeto)
+            retorna
+        }
+
+        isto.saida(isto.terminal.negrito("Projeto: ") + projeto)
+        se ambienteAtivo(projeto) {
+            isto.saida(isto.terminal.negrito("Ambiente: ") + isto.terminal.sucesso("ativo") + " (desativar para sair)")
+        } senao {
+            isto.saida(isto.terminal.negrito("Ambiente: ") + "inativo")
+        }
+        var executaveis: Executavel[] = listarExecutaveis(projeto, interpretadorPadrao())
+        se executaveis.tamanho() == 0 {
+            isto.saida("Nenhum pacote instalado oferece comandos.")
+        } senao {
+            isto.saida(isto.terminal.negrito("Comandos:"))
+            para cada executavel em executaveis {
+                isto.saida("  " + isto.terminal.ciano(preencher(executavel.comando, 20)) + " " + isto.terminal.tenue("(" + executavel.pacote + ")"))
+            }
+        }
+        se nao ambienteAtivo(projeto) {
+            isto.saida(isto.terminal.negrito("Para ativar (" + shell + "):"))
+            var linhas: texto[] = instrucoesAtivar(shell, projeto)
+            para cada linha em linhas {
+                isto.saida("  " + isto.terminal.ciano(linha))
+            }
+        }
+    }
+
+    executarInstalado(argumentos: ArgumentosComando) {
+        var projeto: texto = isto.projetoComPacotes(argumentos)
+        var interpretador: texto = interpretadorPadrao()
+        var executaveis: Executavel[] = listarExecutaveis(projeto, interpretador)
+
+        var posicionais: texto[] = argumentos.posicionais
+        se posicionais.tamanho() == 0 {
+            se executaveis.tamanho() == 0 {
+                isto.saida("Nenhum pacote instalado oferece comandos.")
+                retorna
+            }
+            isto.saida(isto.terminal.negrito("Comandos disponíveis:"))
+            para cada executavel em executaveis {
+                isto.saida("  " + isto.terminal.ciano(preencher(executavel.comando, 20)) + " " + isto.terminal.tenue("(" + executavel.pacote + ")"))
+            }
+            retorna
+        }
+
+        var comando: texto = posicionais[0]
+        var repassados: texto[] = []
+        para (var i = 1; i < posicionais.tamanho(); i = i + 1) {
+            var argumento: texto = posicionais[i]
+            se nao (i == 1 e argumento == "--") {
+                repassados.adicionar(argumento)
+            }
+        }
+        isto.codigoExecutado = executarComandoInstalado(encontrarExecutavel(executaveis, comando), interpretador, repassados)
+    }
+
+    buscar(realizacao: texto) {
+        var cliente = isto.clienteRegistro(falso)
+        var pacotes: PacoteRegistro[] = cliente.listarPacotes(realizacao)
+        se pacotes.tamanho() == 0 {
+            isto.saida("Nenhum pacote encontrado.")
+            retorna
+        }
+        isto.saida(isto.terminal.negrito(preencher("NOME", 20) + " " + preencher("REALIZAÇÕES", 12) + " DESCRIÇÃO"))
+        isto.saida(isto.terminal.tenue(repetir("-", 70)))
+        para cada pacote em pacotes {
+            var realizacoes: texto[] = pacote.realizacoes
+            isto.saida(isto.terminal.nome(preencher(pacote.nome, 20)) + " " + isto.terminal.amarelo(preencher(formatarRealizacoes(realizacoes), 12)) + " " + pacote.descricao)
+        }
+    }
+
+    info(nome: texto) {
+        var cliente = isto.clienteRegistro(falso)
+        var pacote = PacoteRegistro("", "")
+        tente {
+            pacote = cliente.buscarPacote(nome)
+        } pegue (erro: ErroRegistro) {
+            se erro.codigoStatus == 404 {
+                falhar ErroCli("pacote '" + nome + "' não encontrado")
+            }
+            falhar ErroCli(erro.mensagem)
+        }
+
+        var descricao = pacote.descricao
+        se descricao == "" {
+            descricao = "(sem descrição)"
+        }
+        var realizacoes: texto[] = pacote.realizacoes
+        var t = isto.terminal
+        isto.saida(t.tenue("Nome:          ") + t.nome(pacote.nome))
+        isto.saida(t.tenue("Descrição:     ") + descricao)
+        isto.saida(t.tenue("Repositório:   ") + t.ciano(pacote.urlRepositorio))
+        isto.saida(t.tenue("Realizações:   ") + t.amarelo(formatarRealizacoes(realizacoes)))
+        se pacote.nivelVerificacao != "" {
+            isto.saida(t.tenue("Verificação:   ") + estiloVerificacao(t, pacote.nivelVerificacao))
+        }
+        se pacote.pacoteNpm != "" {
+            isto.saida(t.tenue("Pacote NPM:    ") + pacote.pacoteNpm)
+        }
+        se pacote.bloqueado {
+            isto.saida("")
+            isto.saida(t.estilo("1;31", "BLOQUEADO pela Pacoteca:") + " " + t.vermelho(pacote.motivo()))
+            isto.saida("Este pacote não pode ser instalado. Se ele estiver no seu pacoteca.jsonc, remova-o com \"pacote remover " + pacote.nome + "\".")
+            retorna
+        }
+
+        var versoes: VersaoRegistro[] = []
+        tente {
+            versoes = cliente.listarVersoes(nome)
+        } pegue (erro: Excecao) {
+            retorna
+        }
+        se versoes.tamanho() == 0 {
+            retorna
+        }
+        isto.saida("")
+        isto.saida(t.negrito("Versões:"))
+        para cada versao em versoes {
+            se nao versao.publicada() {
+                isto.saida("  " + t.tenue(versao.versao + " (não publicada: sem tag)"))
+            } senao {
+                var hash = versao.hashCommit
+                se hash.tamanho() > 12 {
+                    hash = hash.subtexto(0, 12)
+                }
+                isto.saida("  " + t.verde(versao.versao) + t.tenue(" (tag: " + versao.tagGitHub + ", commit: " + hash + ", verificação: ") + estiloVerificacao(t, versao.nivelVerificacao) + t.tenue(")"))
+            }
+        }
+    }
+
+    autenticar(token: texto) {
+        var rede = importar("rede")
+        se token != "" {
+            salvarToken(isto.pessoal, token)
+            isto.saida(isto.terminal.sucesso("Token salvo com sucesso."))
+            retorna
+        }
+
+        var retorno = RetornoAutenticacao()
+        var urlAutenticacao = isto.urlApi + "/autenticar/github?retorno_local=" + rede.codificarComponenteUrl(retorno.urlRetorno())
+        isto.saida(isto.terminal.ciano("Abrindo o navegador para autenticação..."))
+        isto.saida("Se o navegador não abrir, acesse:")
+        isto.saida("  " + isto.terminal.estilo("4;36", urlAutenticacao))
+        isto.saida("")
+        abrirNavegador(urlAutenticacao)
+
+        var recebido = ""
+        tente {
+            recebido = retorno.aguardarToken(isto.limiteAutenticacaoMs)
+        } finalmente {
+            retorno.fechar()
+        }
+        salvarToken(isto.pessoal, recebido)
+        isto.saida(isto.terminal.sucesso("Autenticado com sucesso!"))
+    }
+
+    publicar(urlRepositorio: texto) {
+        var cliente = isto.clienteRegistro(verdadeiro)
+        isto.saida(isto.terminal.ciano("Publicando ") + urlRepositorio + isto.terminal.ciano("..."))
+        var pacote = cliente.publicarPacote(urlRepositorio)
+        var realizacoes: texto[] = pacote.realizacoes
+        isto.saida(isto.terminal.sucesso("Pacote '" + isto.terminal.nome(pacote.nome) + "' registrado com sucesso!"))
+        isto.saida(isto.terminal.tenue("  Realizações: ") + isto.terminal.amarelo(formatarRealizacoes(realizacoes)))
+        isto.saida(isto.terminal.tenue("  Repositório: ") + isto.terminal.ciano(pacote.urlRepositorio))
+    }
+
+    sincronizar(nome: texto) {
+        var cliente = isto.clienteRegistro(verdadeiro)
+        isto.saida(isto.terminal.ciano("Sincronizando ") + isto.terminal.nome(nome) + isto.terminal.ciano("..."))
+        var pacote = cliente.sincronizarPacote(nome)
+        isto.saida(isto.terminal.sucesso("Pacote '" + isto.terminal.nome(pacote.nome) + "' sincronizado."))
+    }
+
+    // O pacoteca.jsonc do diretório do projeto, para publicar-versao.
+    lerManifestoLocal(): PacotecaJsonc {
+        var arquivos = importar("arquivos")
+        var caminho = nomeManifesto()
+        se isto.diretorio != "" {
+            caminho = arquivos.juntarCaminhos(isto.diretorio, nomeManifesto())
+        }
+        se nao arquivos.existe(caminho) {
+            falhar ErroCli(nomeManifesto() + " não encontrado no diretório atual; informe o pacote com --pacote")
+        }
+        var conteudo = arquivos.lerTexto(caminho)
+        se conteudo == nulo {
+            falhar ErroCli("erro ao ler " + nomeManifesto())
+        }
+        var manifesto = PacotecaJsonc()
+        tente {
+            manifesto = lerPacotecaJsonc(conteudo)
+        } pegue (erro: ErroJsonc) {
+            falhar ErroCli("erro ao analisar " + nomeManifesto() + ": " + erro.mensagem)
+        }
+        se manifesto.nome.aparar() == "" {
+            falhar ErroCli("o campo 'nome' do " + nomeManifesto() + " está vazio; informe o pacote com --pacote")
+        }
+        retorna manifesto
+    }
+
+    publicarVersao(tagInformada: texto, pacoteInformado: texto) {
+        var tag = tagInformada.aparar()
+        se nao ehTagValida(tag) {
+            falhar ErroCli("tag inválida: \"" + tag + "\" (use o formato 1.2.0 ou v1.2.0)")
+        }
+
+        var nome = pacoteInformado
+        se nome == "" {
+            var manifesto = isto.lerManifestoLocal()
+            nome = manifesto.nome
+            se manifesto.versao != "" e tag != manifesto.versao e tag != "v" + manifesto.versao {
+                isto.erro("aviso: o " + nomeManifesto() + " local declara a versão " + manifesto.versao + "; o registro usará o " + nomeManifesto() + " do commit da tag " + tag + ".")
+            }
+        }
+
+        var cliente = isto.clienteRegistro(verdadeiro)
+        isto.saida(isto.terminal.ciano("Publicando ") + isto.terminal.nome(nome) + isto.terminal.ciano(" a partir da tag ") + isto.terminal.negrito(tag) + isto.terminal.ciano("..."))
+        var versao = cliente.publicarVersao(nome, tag)
+        var realizacoes: texto[] = versao.realizacoes
+        isto.saida(isto.terminal.sucesso("Versão " + isto.terminal.verde(versao.versao) + " de '" + isto.terminal.nome(nome) + "' publicada."))
+        isto.saida(isto.terminal.tenue("  Commit:      ") + versao.hashCommit)
+        isto.saida(isto.terminal.tenue("  Realizações: ") + isto.terminal.amarelo(formatarRealizacoes(realizacoes)))
+        isto.saida(isto.terminal.tenue("  Verificação: ") + estiloVerificacao(isto.terminal, versao.nivelVerificacao))
+        se versao.nivelVerificacao == "em_analise" {
+            isto.saida("")
+            isto.saida(isto.terminal.amarelo("A análise de segurança está em andamento.") + " Acompanhe com: " + isto.terminal.ciano("pacote info " + nome))
+        }
+    }
+
+    // Troca o executável do pacote pela versão mais recente (ou pela de --versao).
+    atualizarSe(argumentos: ArgumentosComando) {
+        var processo = importar("processo")
+        var t = isto.terminal
+        var atual = versaoPrograma()
+        var pedida = versaoDaTag(argumentos.valor("versao"))
+        var alvo = pedida
+        se alvo == "" {
+            isto.saida(t.ciano("Consultando a versão mais recente..."))
+            alvo = buscarUltimaVersao(isto.urlLancamentos)
+        } senao {
+            validarVersao(alvo)
+        }
+        var comparacao: inteiro = compararTextosVersao(alvo, atual)
+
+        se argumentos.tem("verificar") {
+            se comparacao > 0 {
+                isto.saida("Nova versão disponível: " + t.verde(alvo) + t.tenue(" (atual: " + atual + ")") + ". Atualize com: " + t.ciano("pacote atualizar-se"))
+            } senao {
+                isto.saida(t.sucesso("O pacote está na versão mais recente (" + atual + ")."))
+            }
+            retorna
+        }
+        // Sem --versao, nunca volta para uma versão anterior.
+        se comparacao == 0 ou (pedida == "" e comparacao < 0) {
+            isto.saida(t.sucesso("O pacote já está na versão " + atual + "."))
+            retorna
+        }
+
+        var windows: lógico = processo.sistemaOperacional() == "windows"
+        var executavel: texto = executavelInstalado(argumentos.valor("diretorio"), windows)
+        isto.saida(t.ciano("Atualizando ") + executavel + t.ciano(" de ") + atual + t.ciano(" para ") + t.verde(alvo) + t.ciano("..."))
+        var codigo: inteiro = substituirExecutavel(executavel, alvo, windows)
+        se codigo != 0 {
+            falhar ErroCli("a instalação da versão " + alvo + " falhou (código " + texto(codigo) + "); o executável anterior foi mantido")
+        }
+        isto.saida(t.sucesso("pacote atualizado para a versão " + alvo + "."))
+    }
+}

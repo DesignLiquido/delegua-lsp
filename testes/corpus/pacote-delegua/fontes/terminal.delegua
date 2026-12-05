@@ -1,0 +1,279 @@
+// Cores e barra de progresso no terminal.
+//
+// As cores e a barra só aparecem quando a saída é um terminal (processo.ehTerminal), para que
+// arquivos, canais e registros de CI recebam texto simples. NO_COLOR (https://no-color.org)
+// desliga as cores; PACOTE_CORES=1 as liga mesmo fora de um terminal, e PACOTE_CORES=0 as desliga.
+
+// Caractere de escape das sequências ANSI.
+funcao escapeAnsi(): texto {
+    retorna "\e"
+}
+
+// Escreve na saída padrão sem quebra de linha.
+funcao escreverNaLinha(valor: texto) {
+    var processo = importar("processo")
+    processo.escreverSemQuebra(valor)
+}
+
+// Tira as sequências ANSI de estilo ("\e[...m") de um texto.
+funcao removerEstilos(valor: texto): texto {
+    var escape = escapeAnsi()
+    se nao valor.inclui(escape) {
+        retorna valor
+    }
+    var resultado: texto = ""
+    var resto: texto = valor
+    var inicio: inteiro = resto.encontrar(escape)
+    enquanto inicio >= 0 {
+        resultado = resultado + resto.subtexto(0, inicio)
+        resto = resto.subtexto(inicio, resto.tamanho())
+        var fim: inteiro = resto.encontrar("m")
+        se fim < 0 {
+            retorna resultado
+        }
+        resto = resto.subtexto(fim + 1, resto.tamanho())
+        inicio = resto.encontrar(escape)
+    }
+    retorna resultado + resto
+}
+
+classe Terminal {
+    // A saída padrão aceita cores e a barra de progresso.
+    cores: lógico
+    // A saída de erro aceita cores.
+    coresErro: lógico
+    // Última barra de progresso desenhada ("" se não há barra) e se ela está na tela.
+    linhaProgresso: texto
+    progressoVisivel: lógico
+
+    construtor(cores: lógico, coresErro: lógico) {
+        isto.cores = cores
+        isto.coresErro = coresErro
+        isto.linhaProgresso = ""
+        isto.progressoVisivel = falso
+    }
+
+    // ── Estilos da saída padrão (sem cores, devolvem o texto como está) ────────
+
+    estilo(codigo: texto, valor: texto): texto {
+        se nao isto.cores ou valor == "" {
+            retorna valor
+        }
+        retorna escapeAnsi() + "[" + codigo + "m" + valor + escapeAnsi() + "[0m"
+    }
+
+    negrito(valor: texto): texto {
+        retorna isto.estilo("1", valor)
+    }
+
+    tenue(valor: texto): texto {
+        retorna isto.estilo("2", valor)
+    }
+
+    vermelho(valor: texto): texto {
+        retorna isto.estilo("31", valor)
+    }
+
+    verde(valor: texto): texto {
+        retorna isto.estilo("32", valor)
+    }
+
+    amarelo(valor: texto): texto {
+        retorna isto.estilo("33", valor)
+    }
+
+    ciano(valor: texto): texto {
+        retorna isto.estilo("36", valor)
+    }
+
+    // Nome de pacote em destaque.
+    nome(valor: texto): texto {
+        retorna isto.estilo("1;36", valor)
+    }
+
+    // "nome@versao", com a versão atenuada.
+    pacote(nome: texto, versao: texto): texto {
+        retorna isto.nome(nome) + isto.tenue("@" + versao)
+    }
+
+    // Símbolo colorido seguido de espaço, para o início de uma linha; sem cores, nada (o texto
+    // simples continua o mesmo).
+    marca(simbolo: texto, codigo: texto): texto {
+        se nao isto.cores {
+            retorna ""
+        }
+        retorna isto.estilo(codigo, simbolo) + " "
+    }
+
+    // Linha de sucesso: "✓ " verde na frente, só com cores.
+    sucesso(valor: texto): texto {
+        se nao isto.cores {
+            retorna valor
+        }
+        retorna isto.estilo("1;32", "✓") + " " + valor
+    }
+
+    // Destaca "aviso:" no início de uma linha (depois do recuo).
+    aviso(valor: texto): texto {
+        se nao isto.cores {
+            retorna valor
+        }
+        var posicao: inteiro = valor.encontrar("aviso:")
+        se posicao < 0 {
+            retorna isto.amarelo(valor)
+        }
+        var prefixo: texto = valor.subtexto(0, posicao)
+        var resto: texto = valor.subtexto(posicao + 6, valor.tamanho())
+        retorna prefixo + isto.estilo("1;33", "aviso:") + isto.amarelo(resto)
+    }
+
+    // ── Estilos da saída de erro ───────────────────────────────────────────────
+
+    estiloErro(codigo: texto, valor: texto): texto {
+        se nao isto.coresErro ou valor == "" {
+            retorna valor
+        }
+        retorna escapeAnsi() + "[" + codigo + "m" + valor + escapeAnsi() + "[0m"
+    }
+
+    // Destaca o rótulo de uma linha de erro ("Erro:" em vermelho, "aviso:" em amarelo).
+    linhaErro(linha: texto): texto {
+        se nao isto.coresErro {
+            retorna linha
+        }
+        se linha.comecaCom("Erro:") {
+            retorna isto.estiloErro("1;31", "Erro:") + isto.estiloErro("31", linha.subtexto(5, linha.tamanho()))
+        }
+        se linha.comecaCom("aviso:") {
+            retorna isto.estiloErro("1;33", "aviso:") + isto.estiloErro("33", linha.subtexto(6, linha.tamanho()))
+        }
+        retorna linha
+    }
+
+    // ── Textos de ajuda ────────────────────────────────────────────────────────
+
+    // Títulos ("Uso:", "Opções:"...) em negrito e a primeira coluna das listas recuadas
+    // (comandos, opções, exemplos) em ciano.
+    ajuda(conteudo: texto): texto {
+        se nao isto.cores {
+            retorna conteudo
+        }
+        var linhas: texto[] = conteudo.dividir("\n")
+        var coloridas: texto[] = []
+        para cada linha em linhas {
+            coloridas.adicionar(isto.linhaAjuda(linha))
+        }
+        retorna coloridas.juntar("\n")
+    }
+
+    linhaAjuda(linha: texto): texto {
+        se linha == "" {
+            retorna linha
+        }
+        se nao linha.comecaCom(" ") {
+            // Títulos são uma palavra seguida de ":" ("Uso:", "Opções:").
+            se linha.terminaCom(":") e nao linha.inclui(" ") {
+                retorna isto.estilo("1;33", linha)
+            }
+            retorna linha
+        }
+        se nao linha.comecaCom("  ") {
+            retorna linha
+        }
+        var conteudo: texto = linha.apararInicio()
+        var recuo: texto = linha.subtexto(0, linha.tamanho() - conteudo.tamanho())
+        // Primeira coluna: até dois espaços seguidos; sem eles, a linha toda (exemplos).
+        // Comentários ("# ...") ficam atenuados.
+        var separacao: inteiro = conteudo.encontrar("  ")
+        se separacao < 0 {
+            retorna recuo + isto.ciano(conteudo)
+        }
+        var coluna: texto = conteudo.subtexto(0, separacao)
+        var resto: texto = conteudo.subtexto(separacao, conteudo.tamanho())
+        se resto.apararInicio().comecaCom("#") {
+            resto = isto.tenue(resto)
+        }
+        retorna recuo + isto.ciano(coluna) + resto
+    }
+
+    // ── Barra de progresso ─────────────────────────────────────────────────────
+
+    // Desenha (ou redesenha) a barra na linha atual: "  ████████░░░░░░░░  3/8  rótulo".
+    // Sem cores, não faz nada.
+    progresso(atual: inteiro, total: inteiro, rotulo: texto) {
+        se nao isto.cores ou total <= 0 {
+            retorna
+        }
+        var largura: inteiro = 24
+        var cheios: inteiro = (atual * largura) / total
+        se cheios > largura {
+            cheios = largura
+        }
+        var cheia: texto = ""
+        var vazia: texto = ""
+        para (var i = 0; i < largura; i = i + 1) {
+            se i < cheios {
+                cheia = cheia + "█"
+            } senao {
+                vazia = vazia + "░"
+            }
+        }
+        var descricao: texto = rotulo
+        se descricao.tamanho() > 40 {
+            descricao = descricao.subtexto(0, 39) + "…"
+        }
+        isto.linhaProgresso = "  " + isto.ciano(cheia) + isto.tenue(vazia) + "  " + isto.negrito(texto(atual) + "/" + texto(total)) + "  " + isto.tenue(descricao)
+        isto.esconderProgresso()
+        escreverNaLinha(isto.linhaProgresso)
+        isto.progressoVisivel = verdadeiro
+    }
+
+    // Apaga a barra da tela (para escrever outra linha), sem esquecê-la.
+    esconderProgresso() {
+        se isto.progressoVisivel {
+            escreverNaLinha("\r" + escapeAnsi() + "[2K")
+            isto.progressoVisivel = falso
+        }
+    }
+
+    // Desenha de novo a barra escondida por esconderProgresso().
+    mostrarProgresso() {
+        se isto.linhaProgresso != "" e nao isto.progressoVisivel {
+            escreverNaLinha(isto.linhaProgresso)
+            isto.progressoVisivel = verdadeiro
+        }
+    }
+
+    // Apaga a barra e a esquece.
+    terminarProgresso() {
+        isto.esconderProgresso()
+        isto.linhaProgresso = ""
+    }
+}
+
+// Terminal sem cores nem barra: o padrão da Cli e do Instalador (e dos testes).
+funcao terminalSemCores(): Terminal {
+    retorna Terminal(falso, falso)
+}
+
+// Terminal do processo atual, conforme NO_COLOR, PACOTE_CORES e processo.ehTerminal.
+funcao detectarTerminal(): Terminal {
+    var processo = importar("processo")
+    var semCor = processo.variavelAmbiente("NO_COLOR")
+    se semCor != nulo e semCor != "" {
+        retorna terminalSemCores()
+    }
+    var preferencia = processo.variavelAmbiente("PACOTE_CORES")
+    se preferencia == "0" ou preferencia == "nao" ou preferencia == "não" {
+        retorna terminalSemCores()
+    }
+    se preferencia == "1" ou preferencia == "sim" {
+        // Ativa as sequências ANSI no console do Windows, se houver um.
+        processo.ehTerminal(1)
+        processo.ehTerminal(2)
+        retorna Terminal(verdadeiro, verdadeiro)
+    }
+    var saida: lógico = processo.ehTerminal(1)
+    var erros: lógico = processo.ehTerminal(2)
+    retorna Terminal(saida, erros)
+}

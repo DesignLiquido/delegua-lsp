@@ -1,0 +1,199 @@
+// Comando atualizar-se: troca o executável do pacote pela versão mais recente (ou por uma
+// versão informada) dos lançamentos do GitHub.
+//
+// O delegua-llvm ainda não baixa arquivos binários (o módulo http devolve texto, que termina no
+// primeiro byte nulo), então o download e a verificação do SHA-256 ficam com o script de
+// instalação (instalar.ps1 ou instalar.sh), lido da tag da versão escolhida. Antes de rodá-lo,
+// o executável atual é renomeado para <nome>.antigo: no Windows um executável em uso não pode
+// ser sobrescrito, e no Linux o `cp` do instalar.sh falharia com "Text file busy". Se a
+// instalação falhar, o nome é restaurado.
+
+importar { analisarVersao, compararVersoes, ErroVersaoInvalida } de "./semver"
+importar { campoTexto } de "./jsonc"
+importar { encontrarNoPath } de "./executaveis"
+
+classe ErroAutoatualizacao herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+funcao repositorioPrograma(): texto {
+    retorna "DesignLiquido/pacote-delegua"
+}
+
+// API do GitHub com o lançamento mais recente (variável PACOTE_LANCAMENTOS_API, para testes).
+funcao urlUltimoLancamentoPadrao(): texto {
+    var processo = importar("processo")
+    var configurada = processo.variavelAmbiente("PACOTE_LANCAMENTOS_API")
+    se configurada != nulo e configurada != "" {
+        var url: texto = configurada
+        retorna url
+    }
+    retorna "https://api.github.com/repos/" + repositorioPrograma() + "/releases/latest"
+}
+
+// "v1.2.3" → "1.2.3".
+funcao versaoDaTag(tag: texto): texto {
+    var limpa = tag.aparar()
+    se limpa.comecaCom("v") {
+        retorna limpa.subtexto(1, limpa.tamanho())
+    }
+    retorna limpa
+}
+
+// Falha se `versao` não for uma versão semântica.
+funcao validarVersao(versao: texto) {
+    tente {
+        analisarVersao(versao)
+    } pegue (erro: ErroVersaoInvalida) {
+        falhar ErroAutoatualizacao("versão inválida: \"" + versao + "\"")
+    }
+}
+
+// -1, 0 ou 1 conforme a versão `a` seja menor, igual ou maior que `b`.
+funcao compararTextosVersao(a: texto, b: texto): inteiro {
+    retorna compararVersoes(analisarVersao(a), analisarVersao(b))
+}
+
+// Versão do lançamento mais recente, pela API do GitHub (campo tag_name).
+funcao buscarUltimaVersao(url: texto): texto {
+    var http = importar("http")
+    var json = importar("json")
+    var cliente = http.novoClienteHttp(url, 15000)
+    // A API do GitHub recusa requisições sem User-Agent.
+    http.adicionarCabecalho(cliente, "User-Agent: pacote-delegua")
+    http.adicionarCabecalho(cliente, "Accept: application/vnd.github+json")
+    var resposta = http.requisicaoGet(cliente, "")
+    se resposta == nulo {
+        http.liberarCliente(cliente)
+        falhar ErroAutoatualizacao("não foi possível consultar os lançamentos em " + url)
+    }
+    var codigo: inteiro = http.codigoStatus(resposta)
+    var dados: texto = http.dados(resposta)
+    http.liberarResposta(resposta)
+    http.liberarCliente(cliente)
+    se codigo != 200 {
+        falhar ErroAutoatualizacao("a consulta dos lançamentos em " + url + " retornou o código " + texto(codigo))
+    }
+    var objeto = json.textoParaJson(dados)
+    se objeto == nulo ou json.tipo(objeto) != "objeto" {
+        falhar ErroAutoatualizacao("resposta inválida da consulta dos lançamentos")
+    }
+    var tag: texto = campoTexto(objeto, "tag_name")
+    se tag == "" {
+        falhar ErroAutoatualizacao("o lançamento mais recente não tem tag")
+    }
+    var versao = versaoDaTag(tag)
+    validarVersao(versao)
+    retorna versao
+}
+
+// URL do script de instalação na tag da versão.
+funcao urlInstalador(versao: texto, windows: lógico): texto {
+    var script = "instalar.sh"
+    se windows {
+        script = "instalar.ps1"
+    }
+    retorna "https://raw.githubusercontent.com/" + repositorioPrograma() + "/v" + versao + "/" + script
+}
+
+// Texto entre aspas simples do PowerShell ('' dentro do texto).
+funcao aspasSimplesPowerShell(valor: texto): texto {
+    retorna "'" + valor.substituir("'", "''") + "'"
+}
+
+// Programa e argumentos que baixam e rodam o instalador.
+classe ComandoInstalador {
+    programa: texto
+    argumentos: texto[]
+
+    construtor(programa: texto, argumentos: texto[]) {
+        isto.programa = programa
+        isto.argumentos = argumentos
+    }
+}
+
+funcao comandoInstalador(versao: texto, diretorio: texto, windows: lógico): ComandoInstalador {
+    var url = urlInstalador(versao, windows)
+    se windows {
+        var script = "$ErrorActionPreference = 'Stop'; & ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing " + aspasSimplesPowerShell(url) + "))) -d " + aspasSimplesPowerShell(diretorio) + " -v " + aspasSimplesPowerShell(versao) + " --no-path"
+        retorna ComandoInstalador("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+    }
+    // Valores como argumentos posicionais ($1, $2, $3): nada é interpretado pelo shell. O script
+    // é baixado inteiro antes de rodar, para que uma falha no download não rode metade dele.
+    var codigo = "if command -v curl >/dev/null 2>&1; then s=$(curl -fsSL \"$1\") || exit 1; else s=$(wget -qO- \"$1\") || exit 1; fi; printf '%s\\n' \"$s\" | sh -s -- -d \"$2\" -v \"$3\" --no-path"
+    retorna ComandoInstalador("sh", ["-c", codigo, "sh", url, diretorio, versao])
+}
+
+// Caminho do executável renomeado durante a atualização.
+funcao caminhoAntigo(executavel: texto): texto {
+    retorna executavel + ".antigo"
+}
+
+// Apaga o executável deixado por uma atualização anterior (no Windows ele não pode ser apagado
+// enquanto roda). Devolve falso se ele existe e não pôde ser apagado.
+funcao removerAntigo(executavel: texto): lógico {
+    var arquivos = importar("arquivos")
+    var antigo = caminhoAntigo(executavel)
+    se nao arquivos.existe(antigo) {
+        retorna verdadeiro
+    }
+    retorna arquivos.remover(antigo)
+}
+
+// Executável do pacote que será substituído: o de `diretorio`, ou o primeiro do PATH.
+funcao executavelInstalado(diretorio: texto, windows: lógico): texto {
+    var arquivos = importar("arquivos")
+    se diretorio != "" {
+        var nome = "pacote"
+        se windows {
+            nome = "pacote.exe"
+        }
+        retorna arquivos.juntarCaminhos(arquivos.caminhoAbsoluto(diretorio), nome)
+    }
+    var encontrado: texto = encontrarNoPath("pacote")
+    se encontrado == "" {
+        falhar ErroAutoatualizacao("o pacote não está no PATH; informe o diretório da instalação com --diretorio")
+    }
+    retorna arquivos.caminhoAbsoluto(encontrado)
+}
+
+// Instala a `versao` no lugar de `executavel`. Devolve o código de saída do instalador.
+funcao substituirExecutavel(executavel: texto, versao: texto, windows: lógico): inteiro {
+    var arquivos = importar("arquivos")
+    var processo = importar("processo")
+    var diretorio: texto = arquivos.diretorioPai(executavel)
+    var antigo = caminhoAntigo(executavel)
+    var renomeado = falso
+
+    se nao removerAntigo(executavel) {
+        falhar ErroAutoatualizacao("não foi possível apagar " + antigo + "; feche outras execuções do pacote e tente de novo")
+    }
+    se arquivos.existe(executavel) {
+        se nao arquivos.renomear(executavel, antigo) {
+            falhar ErroAutoatualizacao("não foi possível mover " + executavel + " (verifique as permissões do diretório)")
+        }
+        renomeado = verdadeiro
+    }
+
+    var comando = comandoInstalador(versao, diretorio, windows)
+    var codigo: inteiro = processo.executar(comando.programa, comando.argumentos, "")
+    se codigo != 0 ou nao arquivos.existe(executavel) {
+        se renomeado {
+            se arquivos.existe(executavel) {
+                arquivos.remover(executavel)
+            }
+            arquivos.renomear(antigo, executavel)
+        }
+        se codigo == 0 {
+            codigo = 1
+        }
+        retorna codigo
+    }
+    se renomeado e nao windows {
+        // Fora do Windows, o arquivo de um programa em execução pode ser apagado.
+        arquivos.remover(antigo)
+    }
+    retorna 0
+}

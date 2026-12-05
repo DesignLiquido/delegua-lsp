@@ -1,0 +1,476 @@
+// Criação e edição do pacoteca.jsonc. A edição mexe só no texto da dependência: comentários,
+// ordem e formatação do restante são preservados.
+
+importar { PacotecaJsonc, lerPacotecaJsonc } de "./modelos"
+importar { ErroJsonc } de "./jsonc"
+importar { textoJson } de "./trava"
+
+classe ErroManifesto herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+// Caractere em `i`, ou "" depois do fim.
+funcao caractereEm(dados: texto, i: inteiro): texto {
+    se i >= dados.tamanho() {
+        retorna ""
+    }
+    // O delegua-llvm 10.0.1 gera IR inválido ao indexar com o próprio parâmetro.
+    var posicao: inteiro = i
+    var caractere: texto = dados[posicao]
+    retorna caractere
+}
+
+funcao ehEspaco(caractere: texto): lógico {
+    retorna caractere == " " ou caractere == "\t" ou caractere == "\n" ou caractere == "\r"
+}
+
+// Se há um comentário em `i`, a posição depois dele; senão, o próprio `i`. A quebra de linha
+// não faz parte do comentário de linha.
+funcao pularComentario(dados: texto, i: inteiro): inteiro {
+    var posicao: inteiro = i
+    var n: inteiro = dados.tamanho()
+    se caractereEm(dados, i) != "/" {
+        retorna i
+    }
+    var seguinte: texto = caractereEm(dados, i + 1)
+    se seguinte == "/" {
+        enquanto posicao < n e caractereEm(dados, posicao) != "\n" {
+            posicao = posicao + 1
+        }
+        retorna posicao
+    }
+    se seguinte == "*" {
+        posicao = i + 2
+        enquanto posicao < n e nao (caractereEm(dados, posicao) == "*" e caractereEm(dados, posicao + 1) == "/") {
+            posicao = posicao + 1
+        }
+        retorna posicao + 2
+    }
+    retorna i
+}
+
+// Posição do próximo caractere que não é espaço nem comentário.
+funcao pularVazio(dados: texto, i: inteiro): inteiro {
+    var posicao: inteiro = i
+    var n: inteiro = dados.tamanho()
+    var avancou = verdadeiro
+    enquanto avancou e posicao < n {
+        avancou = falso
+        enquanto posicao < n e ehEspaco(caractereEm(dados, posicao)) {
+            posicao = posicao + 1
+            avancou = verdadeiro
+        }
+        var depois: inteiro = pularComentario(dados, posicao)
+        se depois > posicao {
+            posicao = depois
+            avancou = verdadeiro
+        }
+    }
+    retorna posicao
+}
+
+// Posição depois do texto literal que começa em `i`.
+funcao pularTexto(dados: texto, i: inteiro): inteiro {
+    var posicao: inteiro = i + 1
+    var n: inteiro = dados.tamanho()
+    enquanto posicao < n e caractereEm(dados, posicao) != "\"" {
+        se caractereEm(dados, posicao) == "\\" {
+            posicao = posicao + 1
+        }
+        posicao = posicao + 1
+    }
+    retorna posicao + 1
+}
+
+// Posição depois do valor JSON que começa em `i`.
+funcao pularValor(dados: texto, i: inteiro): inteiro {
+    var n: inteiro = dados.tamanho()
+    var posicao: inteiro = i
+    var profundidade = 0
+    enquanto posicao < n {
+        var c: texto = caractereEm(dados, posicao)
+        var depoisComentario: inteiro = pularComentario(dados, posicao)
+        se depoisComentario > posicao {
+            se profundidade == 0 {
+                retorna posicao
+            }
+            posicao = depoisComentario
+        } senao {
+            se c == "\"" {
+                posicao = pularTexto(dados, posicao)
+                se profundidade == 0 {
+                    retorna posicao
+                }
+            } senao {
+                se c == "{" ou c == "[" {
+                    profundidade = profundidade + 1
+                    posicao = posicao + 1
+                } senao {
+                    se c == "}" ou c == "]" {
+                        se profundidade == 0 {
+                            retorna posicao
+                        }
+                        profundidade = profundidade - 1
+                        posicao = posicao + 1
+                        se profundidade == 0 {
+                            retorna posicao
+                        }
+                    } senao {
+                        se profundidade == 0 e (c == "," ou ehEspaco(c)) {
+                            retorna posicao
+                        }
+                        posicao = posicao + 1
+                    }
+                }
+            }
+        }
+    }
+    retorna posicao
+}
+
+// Posições de um objeto do documento, e de um campo procurado nele.
+classe ObjetoJsonc {
+    // "}" do objeto.
+    fecha: inteiro
+    // Primeira chave e fim do último valor (-1 se o objeto é vazio).
+    primeiraChave: inteiro
+    fimUltimo: inteiro
+    // Valor do campo procurado (-1 se não existe).
+    inicioValor: inteiro
+    fimValor: inteiro
+    // Do começo do campo procurado até o começo do seguinte (ou até fimValor, se é o último), e
+    // fim do valor do campo anterior (-1 se é o primeiro).
+    inicioCampo: inteiro
+    inicioSeguinte: inteiro
+    fimAnterior: inteiro
+
+    construtor() {
+        isto.fecha = 0 - 1
+        isto.primeiraChave = 0 - 1
+        isto.fimUltimo = 0 - 1
+        isto.inicioValor = 0 - 1
+        isto.fimValor = 0 - 1
+        isto.inicioCampo = 0 - 1
+        isto.inicioSeguinte = 0 - 1
+        isto.fimAnterior = 0 - 1
+    }
+}
+
+// Percorre os campos do objeto que começa em `abre` ("{"), procurando `chave`.
+funcao percorrerObjeto(dados: texto, abre: inteiro, chave: texto): ObjetoJsonc {
+    var objeto = ObjetoJsonc()
+    var n: inteiro = dados.tamanho()
+    var literal: texto = textoJson(chave)
+    var posicao: inteiro = pularVazio(dados, abre + 1)
+    enquanto posicao < n {
+        var c: texto = caractereEm(dados, posicao)
+        se c == "}" {
+            objeto.fecha = posicao
+            retorna objeto
+        }
+        se c == "," {
+            posicao = pularVazio(dados, posicao + 1)
+        } senao {
+            se c != "\"" {
+                falhar ErroManifesto("formato inesperado")
+            }
+            se objeto.primeiraChave < 0 {
+                objeto.primeiraChave = posicao
+            }
+            se objeto.inicioCampo >= 0 e objeto.inicioSeguinte < 0 {
+                objeto.inicioSeguinte = posicao
+            }
+            var inicioChave: inteiro = posicao
+            var fimChave: inteiro = pularTexto(dados, posicao)
+            var nome: texto = dados.subtexto(posicao, fimChave)
+            posicao = pularVazio(dados, fimChave)
+            se caractereEm(dados, posicao) != ":" {
+                falhar ErroManifesto("formato inesperado")
+            }
+            posicao = pularVazio(dados, posicao + 1)
+            var fim: inteiro = pularValor(dados, posicao)
+            se nome == literal {
+                objeto.inicioValor = posicao
+                objeto.fimValor = fim
+                objeto.inicioCampo = inicioChave
+                objeto.fimAnterior = objeto.fimUltimo
+            }
+            objeto.fimUltimo = fim
+            posicao = pularVazio(dados, fim)
+        }
+    }
+    falhar ErroManifesto("objeto não fechado")
+}
+
+// Espaços do começo da linha que contém `posicao`.
+funcao recuoDaLinha(dados: texto, posicao: inteiro): texto {
+    var inicio: inteiro = posicao
+    enquanto inicio > 0 e caractereEm(dados, inicio - 1) != "\n" {
+        inicio = inicio - 1
+    }
+    var fim: inteiro = inicio
+    enquanto caractereEm(dados, fim) == " " ou caractereEm(dados, fim) == "\t" {
+        fim = fim + 1
+    }
+    var recuo: texto = dados.subtexto(inicio, fim)
+    retorna recuo
+}
+
+// Acrescenta `campo` (já serializado) ao fim do objeto que começa em `abre`. Num objeto vazio
+// ou de várias linhas, ele fica em uma linha própria.
+funcao acrescentarCampo(dados: texto, abre: inteiro, objeto: ObjetoJsonc, campo: texto): texto {
+    var quebra = "\n"
+    se dados.inclui("\r\n") {
+        quebra = "\r\n"
+    }
+    // Fim do conteúdo (com os comentários) antes do "}".
+    var fimConteudo: inteiro = objeto.fecha
+    enquanto fimConteudo > abre + 1 e ehEspaco(caractereEm(dados, fimConteudo - 1)) {
+        fimConteudo = fimConteudo - 1
+    }
+    var recuoBase = recuoDaLinha(dados, abre)
+    var resto: texto = dados.subtexto(objeto.fecha, dados.tamanho())
+
+    se objeto.fimUltimo < 0 {
+        var inicio: texto = dados.subtexto(0, fimConteudo)
+        retorna inicio + quebra + recuoBase + "  " + campo + quebra + recuoBase + resto
+    }
+
+    var antes: texto = dados.subtexto(0, objeto.fimUltimo)
+    var comentarios: texto = dados.subtexto(objeto.fimUltimo, fimConteudo)
+    var espacoFinal: texto = dados.subtexto(fimConteudo, objeto.fecha)
+    var entreChaves: texto = dados.subtexto(abre, objeto.fecha)
+    var separador = " "
+    se entreChaves.inclui("\n") {
+        separador = quebra + recuoDaLinha(dados, objeto.primeiraChave)
+        se recuoDaLinha(dados, objeto.primeiraChave) == recuoBase {
+            separador = quebra + recuoBase + "  "
+        }
+    }
+    retorna antes + "," + comentarios + separador + campo + espacoFinal + resto
+}
+
+// Confere que `depois` é `antes` só com a dependência definida.
+funcao edicaoCorreta(antes: texto, depois: texto, nome: texto, valor: texto): lógico {
+    tente {
+        var original: PacotecaJsonc = lerPacotecaJsonc(antes)
+        var editado: PacotecaJsonc = lerPacotecaJsonc(depois)
+        se original.nome != editado.nome ou original.versao != editado.versao {
+            retorna falso
+        }
+        se nao editado.dependencias.contem(nome) {
+            retorna falso
+        }
+        var definido: texto = editado.dependencias[nome]
+        se definido != valor {
+            retorna falso
+        }
+        var nomes: texto[] = original.dependencias.chaves()
+        para cada outra em nomes {
+            se outra != nome {
+                se nao editado.dependencias.contem(outra) {
+                    retorna falso
+                }
+                var valorAntes: texto = original.dependencias[outra]
+                var valorDepois: texto = editado.dependencias[outra]
+                se valorAntes != valorDepois {
+                    retorna falso
+                }
+            }
+        }
+        retorna verdadeiro
+    } pegue (erro: ErroJsonc) {
+        retorna falso
+    }
+    retorna falso
+}
+
+// O conteúdo do pacoteca.jsonc com a dependência `nome` definida como `valor`.
+funcao definirDependencia(conteudo: texto, nome: texto, valor: texto): texto {
+    var raiz: inteiro = pularVazio(conteudo, 0)
+    se caractereEm(conteudo, raiz) != "{" {
+        falhar ErroManifesto("formato inesperado")
+    }
+    var campo = textoJson(nome) + ": " + textoJson(valor)
+    var objetoRaiz: ObjetoJsonc = percorrerObjeto(conteudo, raiz, "dependencias")
+    var resultado = ""
+    se objetoRaiz.inicioValor < 0 {
+        var recuo = recuoDaLinha(conteudo, raiz) + "  "
+        var quebra = "\n"
+        se conteudo.inclui("\r\n") {
+            quebra = "\r\n"
+        }
+        resultado = acrescentarCampo(conteudo, raiz, objetoRaiz, "\"dependencias\": {" + quebra + recuo + "  " + campo + quebra + recuo + "}")
+    } senao {
+        var abre: inteiro = objetoRaiz.inicioValor
+        se caractereEm(conteudo, abre) != "{" {
+            falhar ErroManifesto("\"dependencias\" não é um objeto")
+        }
+        var dependencias: ObjetoJsonc = percorrerObjeto(conteudo, abre, nome)
+        se dependencias.inicioValor < 0 {
+            resultado = acrescentarCampo(conteudo, abre, dependencias, campo)
+        } senao {
+            var inicio: texto = conteudo.subtexto(0, dependencias.inicioValor)
+            var fim: texto = conteudo.subtexto(dependencias.fimValor, conteudo.tamanho())
+            resultado = inicio + textoJson(valor) + fim
+        }
+    }
+    se nao edicaoCorreta(conteudo, resultado, nome, valor) {
+        falhar ErroManifesto("formato inesperado")
+    }
+    retorna resultado
+}
+
+// O conteúdo do pacoteca.jsonc sem a dependência `nome`.
+funcao removerDependencia(conteudo: texto, nome: texto): texto {
+    var raiz: inteiro = pularVazio(conteudo, 0)
+    se caractereEm(conteudo, raiz) != "{" {
+        falhar ErroManifesto("formato inesperado")
+    }
+    var objetoRaiz: ObjetoJsonc = percorrerObjeto(conteudo, raiz, "dependencias")
+    var abre: inteiro = objetoRaiz.inicioValor
+    se abre < 0 ou caractereEm(conteudo, abre) != "{" {
+        falhar ErroManifesto("formato inesperado")
+    }
+    var dependencias: ObjetoJsonc = percorrerObjeto(conteudo, abre, nome)
+    se dependencias.inicioCampo < 0 {
+        falhar ErroManifesto("dependência não declarada")
+    }
+
+    var antes = ""
+    var depois = ""
+    se dependencias.inicioSeguinte >= 0 {
+        // Há um campo depois: ele toma o lugar do removido.
+        antes = conteudo.subtexto(0, dependencias.inicioCampo)
+        depois = conteudo.subtexto(dependencias.inicioSeguinte, conteudo.tamanho())
+    } senao {
+        depois = conteudo.subtexto(dependencias.fimValor, conteudo.tamanho())
+        se dependencias.fimAnterior >= 0 {
+            // É o último: a vírgula do anterior sai com ele, e o que há entre os dois (um
+            // comentário) fica.
+            antes = conteudo.subtexto(0, dependencias.fimAnterior)
+            var entre: texto = conteudo.subtexto(dependencias.fimAnterior, dependencias.inicioCampo)
+            antes = antes + semVirgula(entre)
+        } senao {
+            antes = conteudo.subtexto(0, dependencias.inicioCampo)
+            // Objeto que fica vazio, sem comentários: "{}".
+            var inicioObjeto: texto = conteudo.subtexto(abre + 1, dependencias.inicioCampo)
+            var fimObjeto: texto = conteudo.subtexto(dependencias.fimValor, dependencias.fecha)
+            se inicioObjeto.aparar() == "" e fimObjeto.aparar() == "" {
+                antes = conteudo.subtexto(0, abre + 1)
+                depois = conteudo.subtexto(dependencias.fecha, conteudo.tamanho())
+            }
+        }
+    }
+    var resultado = antes + depois
+    se nao remocaoCorreta(conteudo, resultado, nome) {
+        falhar ErroManifesto("formato inesperado")
+    }
+    retorna resultado
+}
+
+// O trecho entre dois campos sem a vírgula e sem os espaços do fim.
+funcao semVirgula(trecho: texto): texto {
+    var virgula: inteiro = 0
+    var n: inteiro = trecho.tamanho()
+    enquanto virgula < n e caractereEm(trecho, virgula) != "," {
+        var depois: inteiro = pularComentario(trecho, virgula)
+        se depois > virgula {
+            virgula = depois
+        } senao {
+            virgula = virgula + 1
+        }
+    }
+    var fim: inteiro = n
+    enquanto fim > 0 e ehEspaco(caractereEm(trecho, fim - 1)) {
+        fim = fim - 1
+    }
+    var inicio: texto = trecho.subtexto(0, virgula)
+    se fim <= virgula + 1 {
+        retorna inicio
+    }
+    var resto: texto = trecho.subtexto(virgula + 1, fim)
+    retorna inicio + resto
+}
+
+// Confere que `depois` é `antes` só sem a dependência.
+funcao remocaoCorreta(antes: texto, depois: texto, nome: texto): lógico {
+    tente {
+        var original: PacotecaJsonc = lerPacotecaJsonc(antes)
+        var editado: PacotecaJsonc = lerPacotecaJsonc(depois)
+        se original.nome != editado.nome ou original.versao != editado.versao ou editado.dependencias.contem(nome) {
+            retorna falso
+        }
+        var nomes: texto[] = original.dependencias.chaves()
+        para cada outra em nomes {
+            se outra != nome {
+                se nao editado.dependencias.contem(outra) {
+                    retorna falso
+                }
+                var valorAntes: texto = original.dependencias[outra]
+                var valorDepois: texto = editado.dependencias[outra]
+                se valorAntes != valorDepois {
+                    retorna falso
+                }
+            }
+        }
+        retorna verdadeiro
+    } pegue (erro: ErroJsonc) {
+        retorna falso
+    }
+    retorna falso
+}
+
+// Nome de pacote aceito pelas realizações: letras, números, "-" e "_".
+funcao ehNomeManifestoValido(nome: texto): lógico {
+    se nome == "" ou nome.comecaCom("-") ou nome.comecaCom("_") {
+        retorna falso
+    }
+    var permitidos = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-"
+    para (var i = 0; i < nome.tamanho(); i = i + 1) {
+        var caractere: texto = nome[i]
+        se nao permitidos.inclui(caractere) {
+            retorna falso
+        }
+    }
+    retorna verdadeiro
+}
+
+// Nome padrão de um projeto: o do seu diretório (vazio: o atual).
+funcao nomeProjetoPadrao(diretorio: texto): texto {
+    var arquivos = importar("arquivos")
+    var caminho = diretorio
+    se caminho == "" {
+        caminho = arquivos.diretorioAtual()
+    }
+    var nome: texto = arquivos.nomeBase(caminho)
+    retorna nome
+}
+
+// Conteúdo de um pacoteca.jsonc novo.
+funcao novoManifesto(nome: texto): texto {
+    var linhas: texto[] = []
+    linhas.adicionar("{")
+    linhas.adicionar("  \"nome\": " + textoJson(nome) + ",")
+    linhas.adicionar("  \"descricao\": \"\",")
+    linhas.adicionar("  \"versao\": \"0.1.0\",")
+    linhas.adicionar("  \"realizacoes\": [\"llvm\"],")
+    linhas.adicionar("  \"dependencias\": {}")
+    linhas.adicionar("}")
+    retorna linhas.juntar("\n") + "\n"
+}
+
+// Grava o arquivo de forma atômica (arquivo temporário + renomear).
+funcao gravarManifesto(conteudo: texto, caminho: texto) {
+    var arquivos = importar("arquivos")
+    var temporario = caminho + ".tmp"
+    se nao arquivos.escreverTexto(temporario, conteudo) {
+        falhar ErroManifesto("erro ao gravar " + caminho)
+    }
+    se nao arquivos.renomear(temporario, caminho) {
+        arquivos.remover(temporario)
+        falhar ErroManifesto("erro ao gravar " + caminho)
+    }
+}

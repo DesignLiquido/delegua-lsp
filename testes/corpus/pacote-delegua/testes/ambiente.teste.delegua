@@ -1,0 +1,157 @@
+// Ambiente do projeto: `pacote ambiente`, o código de ativação e o shell novo.
+importar { Verificador } de "./verificador"
+importar { Cli } de "../fontes/cli"
+importar { familiaShell, escolherShell, comandoShell, abrirShell, ComandoShell, ambienteAtivo, ErroAmbiente } de "../fontes/ambiente"
+
+var v = Verificador("ambiente")
+var arquivos = importar("arquivos")
+var processo = importar("processo")
+
+var base = arquivos.juntarCaminhos(arquivos.diretorioAtual(), "tmp-ambiente-teste")
+arquivos.remover(base)
+arquivos.criarDiretorio(base)
+
+funcao caminhoTeste(relativo: texto): texto {
+    var arquivos = importar("arquivos")
+    var raiz: texto = arquivos.juntarCaminhos(arquivos.diretorioAtual(), "tmp-ambiente-teste")
+    var caminho: texto = arquivos.juntarCaminhos(raiz, relativo)
+    retorna caminho
+}
+
+funcao escreverTeste(relativo: texto, conteudo: texto) {
+    var arquivos = importar("arquivos")
+    var caminho: texto = caminhoTeste(relativo)
+    arquivos.criarDiretorio(arquivos.diretorioPai(caminho))
+    arquivos.escreverTexto(caminho, conteudo)
+}
+
+funcao lerTeste(relativo: texto): texto {
+    var arquivos = importar("arquivos")
+    var caminho: texto = caminhoTeste(relativo)
+    se nao arquivos.existe(caminho) {
+        retorna "(ausente)"
+    }
+    var conteudo: texto = arquivos.lerTexto(caminho)
+    retorna conteudo
+}
+
+funcao novaCli(projeto: texto): Cli {
+    var cli = Cli("http://127.0.0.1:1", caminhoTeste(projeto), caminhoTeste("pessoal"))
+    cli.imprimir = falso
+    cli.gitSilencioso = verdadeiro
+    retorna cli
+}
+
+funcao erroFamilia(shell: texto): texto {
+    tente {
+        retorna familiaShell(shell)
+    } pegue (erro: ErroAmbiente) {
+        retorna erro.mensagem
+    }
+    retorna ""
+}
+
+// Shells
+v.igual(familiaShell("bash"), "sh", "bash é da família sh")
+v.igual(familiaShell("zsh"), "sh", "zsh é da família sh")
+v.igual(familiaShell("pwsh"), "powershell", "pwsh é da família powershell")
+v.igual(familiaShell("cmd"), "cmd", "cmd")
+v.contem(erroFamilia("fish"), "shell desconhecido: 'fish'", "shell desconhecido")
+v.igual(escolherShell("PowerShell"), "powershell", "--shell sem diferença de maiúsculas")
+var detectado: texto = escolherShell("")
+v.verificar(familiaShell(detectado) != "", "shell detectado: " + detectado)
+
+// Projeto com um comando.
+escreverTeste("libs/ferramenta/pacoteca.jsonc", "{\"nome\": \"ferramenta\", \"versao\": \"1.0.0\", \"realizacoes\": [\"node\", \"llvm\"], \"executaveis\": {\"ferramenta\": \"prog.delegua\"}}")
+escreverTeste("libs/ferramenta/prog.delegua", "escreva('oi')\n")
+escreverTeste("app/pacoteca.jsonc", "{\"nome\": \"app\", \"dependencias\": {\"ferramenta\": \"local://../libs/ferramenta\"}}")
+var cli = novaCli("app")
+v.verificar(cli.executar(["instalar"]) == 0, "instalar: " + cli.textoErros)
+var projeto: texto = arquivos.caminhoAbsoluto(caminhoTeste("app"))
+
+// Situação, de um subdiretório.
+escreverTeste("app/sub/x.txt", "x")
+var cliStatus = novaCli("app/sub")
+processo.definirVariavelAmbiente("PACOTE_AMBIENTE", "")
+v.verificar(cliStatus.executar(["ambiente", "--shell", "sh"]) == 0, "ambiente: " + cliStatus.textoErros)
+v.contem(cliStatus.textoSaida, "Projeto: ", "mostra o projeto")
+v.contem(cliStatus.textoSaida, "Ambiente: inativo", "ambiente inativo")
+v.contem(cliStatus.textoSaida, "ferramenta", "lista os comandos")
+v.contem(cliStatus.textoSaida, "pacote ambiente shell", "mostra como ativar")
+processo.definirVariavelAmbiente("PACOTE_AMBIENTE", projeto)
+v.verificar(ambienteAtivo(projeto), "PACOTE_AMBIENTE com o projeto")
+var cliAtivo = novaCli("app")
+v.verificar(cliAtivo.executar(["ambiente"]) == 0, "ambiente ativo: " + cliAtivo.textoErros)
+v.contem(cliAtivo.textoSaida, "Ambiente: ativo", "ambiente ativo")
+processo.definirVariavelAmbiente("PACOTE_AMBIENTE", "")
+
+// Os scripts são regravados.
+arquivos.remover(caminhoTeste("app/pacotes/.bin/ativar.ps1"))
+var cliRegravar = novaCli("app")
+v.verificar(cliRegravar.executar(["ambiente"]) == 0, "ambiente regrava")
+v.verificar(arquivos.existe(caminhoTeste("app/pacotes/.bin/ativar.ps1")), "ativar.ps1 regravado")
+
+// ativar: código para o shell avaliar.
+var cliSh = novaCli("app")
+v.verificar(cliSh.executar(["ambiente", "ativar", "--shell", "sh"]) == 0, "ativar sh: " + cliSh.textoErros)
+v.contem(cliSh.textoSaida, "desativar()", "código para o sh")
+escreverTeste("codigo.sh", cliSh.textoSaida)
+var roteiro = "eval \"$(cat \"$1\")\" && command -v ferramenta && desativar && (command -v ferramenta || echo sem-ferramenta)"
+var saidaSh: texto = processo.executarCapturando("sh", ["-c", roteiro, "sh", caminhoTeste("codigo.sh")], "")
+v.contem(saidaSh, "/pacotes/.bin/ferramenta", "eval põe o atalho no PATH")
+v.contem(saidaSh, "sem-ferramenta", "desativar depois do eval")
+var cliPs = novaCli("app")
+v.verificar(cliPs.executar(["ambiente", "ativar", "-s", "pwsh"]) == 0, "ativar pwsh")
+v.contem(cliPs.textoSaida, "function global:desativar", "código para o PowerShell")
+var cliCmd = novaCli("app")
+v.verificar(cliCmd.executar(["ambiente", "ativar", "--shell", "cmd"]) == 1, "ativar cmd falha")
+v.contem(cliCmd.textoErros, "ativar.bat", "erro do cmd indica o ativar.bat")
+var cliTerminal = novaCli("app")
+cliTerminal.saidaInterativa = verdadeiro
+v.verificar(cliTerminal.executar(["ambiente", "ativar", "--shell", "bash"]) == 0, "ativar no terminal")
+v.contem(cliTerminal.textoSaida, "eval \"$(pacote ambiente ativar --shell bash)\"", "no terminal, mostra como usar")
+v.verificar(nao cliTerminal.textoSaida.inclui("desativar()"), "no terminal, sem o código")
+
+// Erros
+var cliErro = novaCli("app")
+v.verificar(cliErro.executar(["ambiente", "outro"]) == 1, "subcomando desconhecido")
+v.contem(cliErro.textoErros, "subcomando desconhecido", "mensagem do subcomando")
+v.verificar(cliErro.executar(["ambiente", "--shell", "fish"]) == 1, "shell desconhecido falha")
+var cliSem = novaCli("sem-projeto")
+arquivos.criarDiretorio(caminhoTeste("sem-projeto"))
+v.verificar(cliSem.executar(["ambiente"]) == 1, "sem pacotes/ falha")
+v.verificar(cliSem.executar(["ambiente", "--help"]) == 0, "ajuda do ambiente")
+v.contem(cliSem.textoSaida, "pacote ambiente shell", "texto da ajuda")
+
+// shell: programa e argumentos.
+var ps: ComandoShell = comandoShell("powershell", projeto)
+v.igual(ps.programa, "powershell", "programa do PowerShell")
+v.contem(ps.argumentos.juntar(" "), "-NoExit", "PowerShell continua aberto")
+v.contem(ps.argumentos.juntar(" "), "ativar.ps1", "PowerShell executa o ativar.ps1")
+v.verificar(nao ps.pelasVariaveis, "PowerShell ativa pelo script")
+var cmd: ComandoShell = comandoShell("cmd", projeto)
+v.igual(cmd.argumentos[0], "/k", "cmd continua aberto")
+v.contem(cmd.argumentos[1], "ativar.bat", "cmd executa o ativar.bat")
+var bash: ComandoShell = comandoShell("bash", projeto)
+v.verificar(bash.pelasVariaveis, "bash ativa pelas variáveis")
+se processo.sistemaOperacional() == "windows" {
+    v.verificar(nao bash.programa.minusculo().inclui("system32"), "no Windows, o bash não é o do WSL: " + bash.programa)
+}
+
+// shell, com um comando no lugar do shell interativo.
+var teste = ComandoShell("sh", verdadeiro)
+var argumentos: texto[] = ["-c", "command -v ferramenta > \"$1\" && echo \"$PACOTE_AMBIENTE\" >> \"$1\"", "sh", caminhoTeste("shell.txt")]
+teste.argumentos = argumentos
+v.verificar(abrirShell(teste, projeto) == 0, "shell abre")
+v.contem(lerTeste("shell.txt"), "/pacotes/.bin/ferramenta", "shell com o atalho no PATH")
+v.contem(lerTeste("shell.txt"), "app", "shell com PACOTE_AMBIENTE")
+var inexistente = ComandoShell("shell-que-nao-existe", verdadeiro)
+tente {
+    abrirShell(inexistente, projeto)
+    v.verificar(falso, "shell inexistente falha")
+} pegue (erro: ErroAmbiente) {
+    v.contem(erro.mensagem, "--shell", "erro do shell inexistente")
+}
+
+arquivos.remover(base)
+v.finalizar()

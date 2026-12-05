@@ -1,0 +1,91 @@
+// Criação e edição do pacoteca.jsonc.
+importar { Verificador } de "./verificador"
+importar { definirDependencia, removerDependencia, novoManifesto, ehNomeManifestoValido, ErroManifesto } de "../fontes/manifesto"
+importar { lerPacotecaJsonc, PacotecaJsonc } de "../fontes/modelos"
+
+var v = Verificador("manifesto")
+
+funcao definirOuErro(conteudo: texto, nome: texto, valor: texto): texto {
+    tente {
+        retorna definirDependencia(conteudo, nome, valor)
+    } pegue (erro: ErroManifesto) {
+        retorna "erro: " + erro.mensagem
+    }
+    retorna ""
+}
+
+// descrição, conteúdo, resultado de definir a = "^1"
+var casos: texto[] = [
+    "objeto vazio", "{\n  \"dependencias\": {}\n}\n", "{\n  \"dependencias\": {\n    \"a\": \"^1\"\n  }\n}\n",
+    "várias linhas", "{\n  \"dependencias\": {\n    \"b\": \"*\"\n  }\n}", "{\n  \"dependencias\": {\n    \"b\": \"*\",\n    \"a\": \"^1\"\n  }\n}",
+    "uma linha", "{\"nome\": \"x\", \"dependencias\": {\"b\": \"*\"}}", "{\"nome\": \"x\", \"dependencias\": {\"b\": \"*\", \"a\": \"^1\"}}",
+    "uma linha com espaços", "{ \"dependencias\": { \"b\": \"*\" } }", "{ \"dependencias\": { \"b\": \"*\", \"a\": \"^1\" } }",
+    "troca o valor", "{\"dependencias\": {\"a\": \"*\" /* c */, \"b\": \"1\"}}", "{\"dependencias\": {\"a\": \"^1\" /* c */, \"b\": \"1\"}}",
+    "sem dependencias", "{\n  \"nome\": \"x\"\n}\n", "{\n  \"nome\": \"x\",\n  \"dependencias\": {\n    \"a\": \"^1\"\n  }\n}\n",
+    "documento vazio", "{}", "{\n  \"dependencias\": {\n    \"a\": \"^1\"\n  }\n}",
+    "comentário depois da última", "{\n  \"dependencias\": {\n    \"b\": \"*\" // fixo\n  }\n}", "{\n  \"dependencias\": {\n    \"b\": \"*\", // fixo\n    \"a\": \"^1\"\n  }\n}",
+    "comentário em objeto vazio", "{\n  \"dependencias\": {\n    // nada\n  }\n}", "{\n  \"dependencias\": {\n    // nada\n    \"a\": \"^1\"\n  }\n}",
+    "primeira chave na linha da chave", "{\n  \"dependencias\": { \"b\": \"*\",\n    \"c\": \"1\" }\n}", "{\n  \"dependencias\": { \"b\": \"*\",\n    \"c\": \"1\",\n    \"a\": \"^1\" }\n}",
+    "chave dentro de comentário e de texto", "// \"dependencias\": {\n{\"descricao\": \"\\\"dependencias\\\": {\", /* } */ \"dependencias\": {\"b\": \"}\"}}", "// \"dependencias\": {\n{\"descricao\": \"\\\"dependencias\\\": {\", /* } */ \"dependencias\": {\"b\": \"}\", \"a\": \"^1\"}}",
+    "dependencias aninhada em outro campo", "{\"x\": {\"dependencias\": {\"a\": \"9\"}}, \"dependencias\": {}}", "{\"x\": {\"dependencias\": {\"a\": \"9\"}}, \"dependencias\": {\n  \"a\": \"^1\"\n}}",
+    "fim de linha do Windows", "{\r\n  \"dependencias\": {\r\n    \"b\": \"*\"\r\n  }\r\n}\r\n", "{\r\n  \"dependencias\": {\r\n    \"b\": \"*\",\r\n    \"a\": \"^1\"\r\n  }\r\n}\r\n",
+    "acentos", "{\n  \"descricao\": \"Líquido — ação\",\n  \"dependencias\": {\n    \"b\": \"*\" // versão\n  }\n}", "{\n  \"descricao\": \"Líquido — ação\",\n  \"dependencias\": {\n    \"b\": \"*\", // versão\n    \"a\": \"^1\"\n  }\n}",
+    "dependencias não é objeto", "{\"dependencias\": []}", "erro: \"dependencias\" não é um objeto",
+    "não é objeto", "[]", "erro: formato inesperado",
+    "objeto aberto", "{\"dependencias\": {", "erro: objeto não fechado"
+]
+para (var i = 0; i < casos.tamanho(); i = i + 3) {
+    var descricao: texto = casos[i]
+    var conteudo: texto = casos[i + 1]
+    var esperado: texto = casos[i + 2]
+    v.igual(definirOuErro(conteudo, "a", "^1"), esperado, descricao)
+}
+
+// Remoção: descrição, conteúdo, resultado de remover a.
+funcao removerOuErro(conteudo: texto, nome: texto): texto {
+    tente {
+        retorna removerDependencia(conteudo, nome)
+    } pegue (erro: ErroManifesto) {
+        retorna "erro: " + erro.mensagem
+    }
+    retorna ""
+}
+
+var remocoes: texto[] = [
+    "única", "{\n  \"dependencias\": {\n    \"a\": \"1\"\n  }\n}", "{\n  \"dependencias\": {}\n}",
+    "primeira", "{\n  \"dependencias\": {\n    \"a\": \"1\",\n    \"b\": \"2\"\n  }\n}", "{\n  \"dependencias\": {\n    \"b\": \"2\"\n  }\n}",
+    "última", "{\n  \"dependencias\": {\n    \"b\": \"2\",\n    \"a\": \"1\"\n  }\n}", "{\n  \"dependencias\": {\n    \"b\": \"2\"\n  }\n}",
+    "do meio", "{\"dependencias\": {\"b\": \"2\", \"a\": \"1\", \"c\": \"3\"}}", "{\"dependencias\": {\"b\": \"2\", \"c\": \"3\"}}",
+    "última em uma linha", "{\"dependencias\": {\"b\": \"2\", \"a\": \"1\"}}", "{\"dependencias\": {\"b\": \"2\"}}",
+    "comentário do anterior", "{\n  \"dependencias\": {\n    \"b\": \"2\", // fica\n    \"a\": \"1\"\n  }\n}", "{\n  \"dependencias\": {\n    \"b\": \"2\" // fica\n  }\n}",
+    "vírgula dentro de comentário", "{\n  \"dependencias\": {\n    \"b\": \"2\" /* x, y */,\n    \"a\": \"1\"\n  }\n}", "{\n  \"dependencias\": {\n    \"b\": \"2\" /* x, y */\n  }\n}",
+    "não declarada", "{\"dependencias\": {\"b\": \"2\"}}", "erro: dependência não declarada",
+    "sem dependencias", "{}", "erro: formato inesperado"
+]
+para (var r = 0; r < remocoes.tamanho(); r = r + 3) {
+    var descricaoRemocao: texto = remocoes[r]
+    var conteudoRemocao: texto = remocoes[r + 1]
+    var esperadoRemocao: texto = remocoes[r + 2]
+    v.igual(removerOuErro(conteudoRemocao, "a"), esperadoRemocao, "remover: " + descricaoRemocao)
+}
+
+// Valores com caracteres especiais e edições em sequência.
+var sequencia = definirOuErro(novoManifesto("app"), "liquido", "github://DesignLiquido/liquido-delegua#v1")
+sequencia = definirOuErro(sequencia, "b", "local://C:/x")
+sequencia = definirOuErro(sequencia, "liquido", "^2.0.0")
+v.igual(sequencia, "{\n  \"nome\": \"app\",\n  \"descricao\": \"\",\n  \"versao\": \"0.1.0\",\n  \"realizacoes\": [\"llvm\"],\n  \"dependencias\": {\n    \"liquido\": \"^2.0.0\",\n    \"b\": \"local://C:/x\"\n  }\n}\n", "edições em sequência")
+
+var novo: PacotecaJsonc = lerPacotecaJsonc(novoManifesto("app"))
+var realizacoes: texto[] = novo.realizacoes
+v.igual(novo.nome + " " + novo.versao + " " + realizacoes.juntar(","), "app 0.1.0 llvm", "manifesto novo")
+
+var validos: texto[] = ["a", "novo-projeto", "a_1", "1a"]
+para cada nome em validos {
+    v.verificar(ehNomeManifestoValido(nome), "nome válido: " + nome)
+}
+var invalidos: texto[] = ["", "-a", "_a", "a b", "a/b", "..", "a.b", "ação"]
+para cada nome em invalidos {
+    v.verificar(nao ehNomeManifestoValido(nome), "nome inválido: " + nome)
+}
+
+v.finalizar()

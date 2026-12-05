@@ -1,0 +1,639 @@
+// Resolução e instalação de pacotes Delégua: pacotes/<realizacao>/<nome>/, fixados no
+// pacoteca.trava.
+//
+// Porte de interno/instalador do pacote-go. O pacote-go troca o clone, o npm e a saída por
+// funções nos testes; aqui (sem despacho dinâmico de métodos) o Instalador tem um modo
+// `simulado`, que registra os clones e as chamadas ao npm em vez de executá-los.
+
+importar { PacotecaJsonc, lerPacotecaJsonc, nomeManifesto } de "./modelos"
+importar { ErroJsonc } de "./jsonc"
+importar { gravarAtalhos } de "./executaveis"
+importar { definirDependencia, removerDependencia, gravarManifesto, novoManifesto, ehNomeManifestoValido, nomeProjetoPadrao, ErroManifesto } de "./manifesto"
+importar { Trava, PacoteTravado, lerTrava, gravarTrava, travasIguais, nomeArquivoTrava } de "./trava"
+importar { Fonte, Resultado, Resolvido, resolver, abreviar } de "./resolvedor"
+importar { Origem, BuscadorOrigens, analisarOrigem, prefixoLocal } de "./origem"
+importar { ClienteGit, jaInstalado } de "./git"
+importar { Terminal, terminalSemCores, removerEstilos } de "./terminal"
+
+classe ErroInstalacao herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+// Onde os pacotes são instalados: pacotes/<realizacao>/<nome>/. A realização node de
+// Delégua (delegua-node) procura pacotes nesse mesmo caminho.
+funcao diretorioPacotes(): texto {
+    retorna "pacotes"
+}
+
+classe OpcoesInstalacao {
+    // Restringe a instalação a uma realização (node, llvm, cgd). Vazio: as do projeto.
+    realizacao: texto
+    // Falha se o pacoteca.trava precisar mudar, em vez de atualizá-lo (para CI).
+    congelado: lógico
+    // Raiz do projeto. Vazio: diretório atual.
+    diretorio: texto
+
+    construtor() {
+        isto.realizacao = ""
+        isto.congelado = falso
+        isto.diretorio = ""
+    }
+}
+
+// "nome@restricao" separado.
+classe Especificacao {
+    nome: texto
+    restricao: texto
+
+    construtor(nome: texto, restricao: texto) {
+        isto.nome = nome
+        isto.restricao = restricao
+    }
+}
+
+funcao separarEspecificacao(especificacao: texto): Especificacao {
+    var limpa = especificacao.aparar()
+    var posicao: inteiro = limpa.encontrar("@")
+    se posicao < 0 {
+        retorna Especificacao(limpa, "")
+    }
+    var nome: texto = limpa.subtexto(0, posicao)
+    var restricao: texto = limpa.subtexto(posicao + 1, limpa.tamanho())
+    retorna Especificacao(nome.aparar(), restricao.aparar())
+}
+
+// Restrição sugerida para o pacoteca.jsonc após instalar uma versão.
+funcao sugestaoRestricao(pedida: texto, instalada: texto): texto {
+    se pedida != "" e pedida != "*" {
+        retorna pedida
+    }
+    retorna "^" + instalada
+}
+
+// Argumento de `npm install` para o pacoteNpm de uma versão. Se o pacoteNpm já fixar uma
+// versão ("@designliquido/delegua-json@0.4.0"), é usado como está; caso contrário, instala
+// a mesma versão publicada na Pacoteca. Em nomes com escopo, o primeiro '@' faz parte do nome.
+funcao especificacaoNpm(pacoteNpm: texto, versao: texto): texto {
+    se pacoteNpm.encontrarUltimo("@") > 0 {
+        retorna pacoteNpm
+    }
+    retorna pacoteNpm + "@" + versao
+}
+
+// "0.1.0 (abcdef012345)".
+funcao descreverTravado(pacote: PacoteTravado): texto {
+    se pacote.hashCommit == "" {
+        retorna pacote.versao
+    }
+    retorna pacote.versao + " (" + abreviar(pacote.hashCommit) + ")"
+}
+
+// A parte da trava alcançável a partir das dependências `raizes`.
+funcao necessarios(trava: Trava, raizes: texto[]): Trava {
+    var nova = Trava()
+    var fila: texto[] = []
+    para cada raiz em raizes {
+        fila.adicionar(raiz)
+    }
+    var posicao: inteiro = 0
+    enquanto posicao < fila.tamanho() {
+        var nome: texto = fila[posicao]
+        posicao = posicao + 1
+        se trava.contem(nome) e nao nova.contem(nome) {
+            var pacote: PacoteTravado = trava.obter(nome)
+            nova.definir(nome, pacote)
+            var dependencias: texto[] = pacote.dependencias.chaves()
+            para cada dependencia em dependencias {
+                fila.adicionar(dependencia)
+            }
+        }
+    }
+    retorna nova
+}
+
+funcao ehPacoteLocal(pacote: PacoteTravado): lógico {
+    retorna pacote.origem.comecaCom(prefixoLocal())
+}
+
+// Realizações suportadas filtradas pela solicitada (vazio: as do projeto; se ele não declara
+// nenhuma, todas).
+funcao realizacoesAlvo(suportadas: texto[], solicitada: texto, doProjeto: dicionário): texto[] {
+    var alvo: texto[] = []
+    var declaradas: texto[] = doProjeto.chaves()
+    para cada realizacao em suportadas {
+        se solicitada != "" {
+            se realizacao == solicitada {
+                alvo.adicionar(realizacao)
+            }
+        } senao {
+            se declaradas.tamanho() == 0 ou doProjeto.contem(realizacao) {
+                alvo.adicionar(realizacao)
+            }
+        }
+    }
+    retorna alvo
+}
+
+funcao ehRealizacaoConhecida(realizacao: texto): lógico {
+    retorna realizacao == "node" ou realizacao == "llvm" ou realizacao == "cgd"
+}
+
+// Orquestra a resolução e a instalação de pacotes Delégua.
+classe Instalador {
+    fonte: Fonte
+    opcoes: OpcoesInstalacao
+    git: ClienteGit
+    origens: BuscadorOrigens
+    // Realizações declaradas no pacoteca.jsonc (nome → "sim").
+    realizacoesProjeto: dicionário
+
+    // Modo de teste: registra os clones ("pacotes/<realizacao>/<nome> <tag>@<hash>") e as
+    // chamadas ao npm (argumentos separados por espaço) em vez de executá-los.
+    simulado: lógico
+    clones: texto[]
+    chamadasNpm: texto[]
+
+    // Toda a saída, uma linha por chamada a saida(). `imprimir` também a escreve no terminal.
+    textoSaida: texto
+    imprimir: lógico
+    // Cores e barra de progresso (sem cores por padrão; a Cli repassa o dela).
+    terminal: Terminal
+
+    construtor(fonte: Fonte, opcoes: OpcoesInstalacao) {
+        isto.fonte = fonte
+        isto.opcoes = opcoes
+        isto.git = ClienteGit()
+        isto.origens = BuscadorOrigens(opcoes.diretorio, isto.git)
+        isto.realizacoesProjeto = {}
+        isto.simulado = falso
+        isto.clones = []
+        isto.chamadasNpm = []
+        isto.textoSaida = ""
+        isto.imprimir = verdadeiro
+        isto.terminal = terminalSemCores()
+    }
+
+    // `linha` pode ter estilos do terminal; textoSaida guarda o texto sem eles. A barra de
+    // progresso, se houver, sai da frente e volta abaixo da linha.
+    saida(linha: texto) {
+        isto.textoSaida = isto.textoSaida + removerEstilos(linha) + "\n"
+        se isto.imprimir {
+            isto.terminal.esconderProgresso()
+            escreva(linha)
+            isto.terminal.mostrarProgresso()
+        }
+    }
+
+    // Barra de progresso da instalação (só no terminal).
+    progresso(atual: inteiro, total: inteiro, rotulo: texto) {
+        se isto.imprimir {
+            isto.terminal.progresso(atual, total, rotulo)
+        }
+    }
+
+    // Caminho dentro do diretório do projeto.
+    caminho(relativo: texto): texto {
+        var arquivos = importar("arquivos")
+        se isto.opcoes.diretorio == "" {
+            retorna relativo
+        }
+        var completo: texto = arquivos.juntarCaminhos(isto.opcoes.diretorio, relativo)
+        retorna completo
+    }
+
+    caminhoPacote(realizacao: texto, nome: texto): texto {
+        var arquivos = importar("arquivos")
+        var relativo: texto = arquivos.juntarCaminhos(arquivos.juntarCaminhos(diretorioPacotes(), realizacao), nome)
+        retorna relativo
+    }
+
+    temManifesto(): lógico {
+        var arquivos = importar("arquivos")
+        retorna arquivos.existe(isto.caminho(nomeManifesto()))
+    }
+
+    // O pacoteca.jsonc do projeto. Verifique com temManifesto() antes.
+    lerManifesto(): PacotecaJsonc {
+        var arquivos = importar("arquivos")
+        var conteudo = arquivos.lerTexto(isto.caminho(nomeManifesto()))
+        se conteudo == nulo {
+            falhar ErroInstalacao("erro ao ler " + nomeManifesto())
+        }
+        tente {
+            retorna lerPacotecaJsonc(conteudo)
+        } pegue (erro: ErroJsonc) {
+            falhar ErroInstalacao("erro ao analisar " + nomeManifesto() + ": " + erro.mensagem)
+        }
+        retorna PacotecaJsonc()
+    }
+
+    // Instala as dependências declaradas no pacoteca.jsonc e as dependências delas,
+    // fixando o resultado no pacoteca.trava.
+    instalarDependencias() {
+        se nao isto.temManifesto() {
+            falhar ErroInstalacao(nomeManifesto() + " não encontrado no diretório atual")
+        }
+        var manifesto = isto.lerManifesto()
+        isto.usarRealizacoes(manifesto)
+        var nomes: texto[] = manifesto.dependencias.chaves()
+        se nomes.tamanho() == 0 {
+            isto.saida(isto.terminal.amarelo("Nenhuma dependência declarada em " + nomeManifesto() + "."))
+            retorna
+        }
+        isto.instalar(manifesto.dependencias, "", verdadeiro, lerTrava(isto.caminho(nomeArquivoTrava())))
+    }
+
+    usarRealizacoes(manifesto: PacotecaJsonc) {
+        var realizacoes: texto[] = manifesto.realizacoes
+        para cada realizacao em realizacoes {
+            isto.realizacoesProjeto[realizacao] = "sim"
+        }
+    }
+
+    // Reinstala com a versão (ou o commit) mais recente permitida pelo pacoteca.jsonc: de um
+    // pacote, ou de todos (nome vazio).
+    atualizar(nome: texto) {
+        se nao isto.temManifesto() {
+            falhar ErroInstalacao(nomeManifesto() + " não encontrado no diretório atual")
+        }
+        var manifesto = isto.lerManifesto()
+        isto.usarRealizacoes(manifesto)
+        var trava = lerTrava(isto.caminho(nomeArquivoTrava()))
+        se nome != "" e nao trava.contem(nome) {
+            falhar ErroInstalacao("'" + nome + "' não está no " + nomeArquivoTrava() + "; use \"pacote instalar\" para instalá-lo")
+        }
+        var travados: texto[] = trava.nomes()
+        para cada travado em travados {
+            se nome == "" ou travado == nome {
+                trava.liberar(travado)
+            }
+        }
+        var resultado: Resultado = isto.instalar(manifesto.dependencias, "", verdadeiro, trava)
+        isto.relatarMudancas(trava, resultado.paraTrava())
+    }
+
+    // Exibe as versões e os commits que mudaram.
+    relatarMudancas(antes: Trava, depois: Trava) {
+        var mudancas = 0
+        var nomes: texto[] = depois.nomes()
+        para cada nome em nomes {
+            var novo: PacoteTravado = depois.obter(nome)
+            se antes.contem(nome) {
+                var antigo: PacoteTravado = antes.obter(nome)
+                se antigo.versao != novo.versao ou antigo.hashCommit != novo.hashCommit {
+                    mudancas = mudancas + 1
+                    isto.saida("  " + isto.terminal.marca("↑", "1;32") + isto.terminal.nome(nome) + ": " + isto.terminal.tenue(descreverTravado(antigo) + " → ") + isto.terminal.verde(descreverTravado(novo)))
+                }
+            }
+        }
+        se mudancas == 0 {
+            isto.saida(isto.terminal.sucesso("Tudo já está atualizado."))
+        }
+    }
+
+    // Tira uma dependência do pacoteca.jsonc, e do projeto o que só ela usava. Não consulta o
+    // registro: o que continua necessário é calculado pelo pacoteca.trava.
+    removerPacote(nome: texto) {
+        var arquivos = importar("arquivos")
+        se nao isto.temManifesto() {
+            falhar ErroInstalacao(nomeManifesto() + " não encontrado no diretório atual")
+        }
+        var manifesto = isto.lerManifesto()
+        se nao manifesto.dependencias.contem(nome) {
+            falhar ErroInstalacao("'" + nome + "' não está em \"dependencias\" no " + nomeManifesto())
+        }
+        var caminhoManifesto = isto.caminho(nomeManifesto())
+        var conteudo: texto = arquivos.lerTexto(caminhoManifesto)
+        var editado = ""
+        tente {
+            editado = removerDependencia(conteudo, nome)
+        } pegue (erro: ErroManifesto) {
+            falhar ErroInstalacao("não foi possível editar o " + nomeManifesto() + ": " + erro.mensagem)
+        }
+        gravarManifesto(editado, caminhoManifesto)
+        isto.saida(isto.terminal.sucesso("'" + isto.terminal.nome(nome) + "' removido de \"dependencias\" no " + nomeManifesto() + "."))
+
+        var trava = lerTrava(isto.caminho(nomeArquivoTrava()))
+        var raizes: texto[] = []
+        var declaradas: texto[] = manifesto.dependencias.chaves()
+        para cada declarada em declaradas {
+            se declarada != nome {
+                raizes.adicionar(declarada)
+            }
+        }
+        var nova: Trava = necessarios(trava, raizes)
+        isto.removerDesnecessarios(trava, nova)
+        se nao isto.simulado {
+            gravarAtalhos(isto.opcoes.diretorio)
+        }
+        se nao travasIguais(trava, nova) {
+            gravarTrava(nova, isto.caminho(nomeArquivoTrava()))
+            isto.saida(isto.terminal.sucesso(nomeArquivoTrava() + " atualizado."))
+        }
+    }
+
+    // Apaga de pacotes/ o que estava em `antes` e não está em `depois`. Um diretório com
+    // alterações, ou que não foi instalado pelo pacote, é mantido com um aviso.
+    removerDesnecessarios(antes: Trava, depois: Trava) {
+        var arquivos = importar("arquivos")
+        var nomes: texto[] = antes.nomes()
+        para cada nome em nomes {
+            se nao depois.contem(nome) {
+                var pacote: PacoteTravado = antes.obter(nome)
+                var realizacoes: texto[] = pacote.realizacoes
+                para cada realizacao em realizacoes {
+                    var relativo = isto.caminhoPacote(realizacao, nome)
+                    var destino = isto.caminho(relativo)
+                    se nao isto.simulado e ehRealizacaoConhecida(realizacao) e arquivos.existe(destino) {
+                        se isto.git.removerInstalado(destino, pacote.hashCommit) {
+                            isto.saida("  " + isto.terminal.marca("-", "1;31") + isto.terminal.pacote(nome, pacote.versao) + isto.terminal.tenue(" (" + realizacao + ") ") + isto.terminal.vermelho("removido"))
+                        } senao {
+                            isto.saida(isto.terminal.aviso("  aviso: " + relativo + " não é mais necessário, mas foi mantido: tem alterações locais ou não foi instalado pelo pacote"))
+                        }
+                    }
+                    se realizacao == "node" e pacote.pacoteNpm != "" {
+                        isto.saida(isto.terminal.aviso("  aviso: " + nome + " foi instalado pelo npm; remova com: npm uninstall " + pacote.pacoteNpm))
+                    }
+                }
+            }
+        }
+    }
+
+    // Instala um pacote pelo nome, opcionalmente com restrição de versão ("matematica",
+    // "matematica@^1.2.0").
+    //
+    // As demais dependências declaradas no pacoteca.jsonc são resolvidas juntas, para que o
+    // pacoteca.trava continue completo e consistente, e o pacote é acrescentado (ou
+    // atualizado) em "dependencias". Com --congelado, o pacoteca.jsonc não é alterado.
+    instalarPacote(especificacao: texto) {
+        var pedido = separarEspecificacao(especificacao)
+        se pedido.nome == "" {
+            falhar ErroInstalacao("nome de pacote vazio")
+        }
+
+        // Sem pacoteca.jsonc, um é criado (como "pacote iniciar" faria), para que o pacote
+        // seja declarado e o pacoteca.trava gravado. Com --congelado, nada é criado.
+        var manifestoCriado = falso
+        se nao isto.temManifesto() e nao isto.opcoes.congelado {
+            isto.criarManifesto()
+            manifestoCriado = verdadeiro
+        }
+        var concluido = falso
+        tente {
+            isto.instalarPacoteComManifesto(pedido)
+            concluido = verdadeiro
+        } finalmente {
+            // Uma instalação que falhou não deixa um pacoteca.jsonc criado por ela.
+            se manifestoCriado e nao concluido {
+                var arquivos = importar("arquivos")
+                arquivos.remover(isto.caminho(nomeManifesto()))
+            }
+        }
+    }
+
+    // Cria um pacoteca.jsonc com o nome do diretório do projeto ("projeto" se ele não servir
+    // como nome de pacote).
+    criarManifesto() {
+        var nome: texto = nomeProjetoPadrao(isto.opcoes.diretorio)
+        se nao ehNomeManifestoValido(nome) {
+            nome = "projeto"
+        }
+        gravarManifesto(novoManifesto(nome), isto.caminho(nomeManifesto()))
+        isto.saida(isto.terminal.sucesso(nomeManifesto() + " criado para '" + isto.terminal.nome(nome) + "'."))
+    }
+
+    instalarPacoteComManifesto(pedido: Especificacao) {
+        var possuiManifesto: lógico = isto.temManifesto()
+        var raiz: dicionário = {}
+        var declarada = ""
+        var declarado = falso
+        se possuiManifesto {
+            var manifesto = isto.lerManifesto()
+            isto.usarRealizacoes(manifesto)
+            var nomes: texto[] = manifesto.dependencias.chaves()
+            para cada nome em nomes {
+                var restricaoDeclarada: texto = manifesto.dependencias[nome]
+                raiz[nome] = restricaoDeclarada
+            }
+            se manifesto.dependencias.contem(pedido.nome) {
+                declarada = manifesto.dependencias[pedido.nome]
+                declarado = verdadeiro
+            }
+        }
+        se pedido.restricao != "" {
+            raiz[pedido.nome] = pedido.restricao
+        } senao {
+            se nao declarado {
+                raiz[pedido.nome] = "*"
+            }
+        }
+
+        var resultado: Resultado = isto.instalar(raiz, pedido.nome, possuiManifesto, lerTrava(isto.caminho(nomeArquivoTrava())))
+        var resolvido: Resolvido = resultado.obter(pedido.nome)
+        var versao: texto = resolvido.pacote.versao
+
+        se nao possuiManifesto {
+            var sugestao = "^" + versao
+            se resolvido.pacote.origem != "" {
+                sugestao = pedido.restricao
+            }
+            isto.saida("")
+            isto.saida("Sem " + nomeManifesto() + " neste diretório (--congelado): o " + nomeArquivoTrava() + " não foi gravado. Use \"pacote iniciar\" antes, ou crie um " + nomeManifesto() + " com:")
+            isto.saida("  \"dependencias\": { \"" + pedido.nome + "\": \"" + sugestao + "\" }")
+            retorna
+        }
+        se nao declarado ou (pedido.restricao != "" e pedido.restricao != declarada) {
+            isto.declararDependencia(pedido.nome, sugestaoRestricao(pedido.restricao, versao))
+        }
+    }
+
+    // Define a dependência no pacoteca.jsonc, ou exibe a linha a acrescentar se não puder.
+    declararDependencia(nome: texto, valor: texto) {
+        var arquivos = importar("arquivos")
+        var linha = "\"" + nome + "\": \"" + valor + "\""
+        se nao isto.opcoes.congelado {
+            tente {
+                var caminho = isto.caminho(nomeManifesto())
+                var conteudo: texto = arquivos.lerTexto(caminho)
+                gravarManifesto(definirDependencia(conteudo, nome, valor), caminho)
+                isto.saida(isto.terminal.sucesso(nomeManifesto() + " atualizado: " + isto.terminal.ciano(linha)))
+                retorna
+            } pegue (erro: ErroManifesto) {
+                isto.saida(isto.terminal.aviso("  aviso: não foi possível atualizar o " + nomeManifesto() + ": " + erro.mensagem))
+            }
+        }
+        isto.saida("")
+        isto.saida("Acrescente (ou atualize) em \"dependencias\" no " + nomeManifesto() + ":")
+        isto.saida("  " + linha)
+    }
+
+    // Resolve as versões, instala cada pacote e grava o pacoteca.trava. `alvoDireto` é o
+    // pacote pedido explicitamente na linha de comando ("" para nenhum).
+    instalar(raiz: dicionário, alvoDireto: texto, gravar: lógico, travaAtual: Trava): Resultado {
+        var resultado = Resultado()
+        tente {
+            resultado = isto.instalarResolvidos(raiz, alvoDireto, gravar, travaAtual)
+        } finalmente {
+            isto.git.limparTemporarios()
+        }
+        retorna resultado
+    }
+
+    instalarResolvidos(raiz: dicionário, alvoDireto: texto, gravar: lógico, travaAtual: Trava): Resultado {
+        var caminhoTrava = isto.caminho(nomeArquivoTrava())
+
+        isto.saida(isto.terminal.ciano("Resolvendo dependências..."))
+        var resultado = resolver(isto.fonte, isto.origens, raiz, travaAtual)
+
+        var novaTrava: Trava = resultado.paraTrava()
+        var travaEmDia: lógico = travasIguais(travaAtual, novaTrava)
+        se isto.opcoes.congelado e nao travaEmDia {
+            falhar ErroInstalacao("o " + nomeArquivoTrava() + " está desatualizado em relação ao " + nomeManifesto() + "; rode 'pacote instalar' sem --congelado e versione o resultado")
+        }
+
+        tente {
+            isto.instalarTodos(resultado, alvoDireto)
+        } finalmente {
+            isto.terminal.terminarProgresso()
+        }
+
+        se gravar {
+            isto.removerDesnecessarios(travaAtual, novaTrava)
+        }
+        se nao isto.simulado {
+            gravarAtalhos(isto.opcoes.diretorio)
+        }
+        se gravar e nao travaEmDia {
+            gravarTrava(novaTrava, caminhoTrava)
+            isto.saida(isto.terminal.sucesso(nomeArquivoTrava() + " atualizado."))
+        }
+        retorna resultado
+    }
+
+    // Instala os pacotes resolvidos, com a barra de progresso.
+    instalarTodos(resultado: Resultado, alvoDireto: texto) {
+        var nomes: texto[] = resultado.nomes()
+        var total: inteiro = nomes.tamanho()
+        var feitos: inteiro = 0
+        para cada nome em nomes {
+            isto.progresso(feitos, total, nome)
+            isto.instalarResolvido(resultado.obter(nome), nome == alvoDireto)
+            feitos = feitos + 1
+        }
+        isto.progresso(total, total, "")
+    }
+
+    instalarResolvido(resolvido: Resolvido, direto: lógico) {
+        var pacote = resolvido.pacote
+        var suportadas: texto[] = pacote.realizacoes
+        var realizacoes: texto[] = realizacoesAlvo(suportadas, isto.opcoes.realizacao, isto.realizacoesProjeto)
+        se realizacoes.tamanho() == 0 {
+            var motivo = "não suporta a realização '" + isto.opcoes.realizacao + "'"
+            se isto.opcoes.realizacao == "" {
+                var doProjeto: texto[] = isto.realizacoesProjeto.chaves()
+                motivo = "não suporta as realizações do projeto (" + doProjeto.juntar(", ") + ")"
+            }
+            se direto {
+                falhar ErroInstalacao("pacote '" + resolvido.nome + "' " + motivo + " (suporta: " + suportadas.juntar(", ") + ")")
+            }
+            isto.saida("  " + isto.terminal.marca("·", "2") + isto.terminal.pacote(resolvido.nome, pacote.versao) + isto.terminal.tenue(" ignorado: " + motivo))
+            retorna
+        }
+
+        var nivel = resolvido.nivelVerificacao
+        se pacote.origem != "" {
+            // Um pacote local é do próprio usuário: sem aviso.
+            se nao ehPacoteLocal(pacote) {
+                isto.saida(isto.terminal.aviso("  aviso: " + resolvido.nome + "@" + pacote.versao + " vem de " + pacote.origem + " (commit " + abreviar(pacote.hashCommit) + "), sem a verificação de segurança da Pacoteca"))
+            }
+            nivel = "verificado"
+        }
+        se nivel != "verificado" e nivel != "certificado" {
+            se nivel == "" {
+                nivel = "desconhecido"
+            }
+            isto.saida(isto.terminal.aviso("  aviso: " + resolvido.nome + "@" + pacote.versao + " ainda não passou na verificação de segurança (nível: " + nivel + ")"))
+        }
+
+        para cada realizacao em realizacoes {
+            tente {
+                isto.instalarParaRealizacao(resolvido, realizacao)
+            } pegue (erro: Excecao) {
+                falhar ErroInstalacao("erro ao instalar " + resolvido.nome + "@" + pacote.versao + " para " + realizacao + ": " + erro.mensagem)
+            }
+        }
+    }
+
+    // Diretório de um pacote com origem local://.
+    diretorioLocal(pacote: PacoteTravado): texto {
+        var origem: Origem = analisarOrigem(pacote.origem, "")
+        retorna isto.caminho(origem.diretorio)
+    }
+
+    // Argumento de `npm install` de um pacote. Com uma origem, o npm instala dela, e não do
+    // registro do npm.
+    especificacaoNpmDe(pacote: PacoteTravado): texto {
+        var arquivos = importar("arquivos")
+        se ehPacoteLocal(pacote) {
+            var absoluto: texto = arquivos.caminhoAbsoluto(isto.diretorioLocal(pacote))
+            retorna absoluto
+        }
+        se pacote.origem != "" {
+            retorna "git+" + pacote.urlRepositorio + ".git#" + pacote.hashCommit
+        }
+        retorna especificacaoNpm(pacote.pacoteNpm, pacote.versao)
+    }
+
+    instalarParaRealizacao(resolvido: Resolvido, realizacao: texto) {
+        var pacote = resolvido.pacote
+        se nao ehRealizacaoConhecida(realizacao) {
+            falhar ErroInstalacao("realização desconhecida: " + realizacao)
+        }
+
+        se realizacao == "node" e pacote.pacoteNpm != "" {
+            var especificacao = isto.especificacaoNpmDe(pacote)
+            isto.saida("  " + isto.terminal.marca("+", "1;32") + isto.terminal.pacote(resolvido.nome, pacote.versao) + isto.terminal.tenue(" (node) → ") + isto.terminal.ciano("npm install " + especificacao))
+            isto.executarNpm(["install", especificacao])
+            retorna
+        }
+
+        var relativo = isto.caminhoPacote(realizacao, resolvido.nome)
+        var situacao: inteiro = 0
+        se isto.simulado {
+            isto.clones.adicionar(diretorioPacotes() + "/" + realizacao + "/" + resolvido.nome + " " + pacote.tag + "@" + pacote.hashCommit)
+            situacao = 1
+        } senao {
+            se ehPacoteLocal(pacote) {
+                situacao = isto.git.copiarDiretorio(isto.diretorioLocal(pacote), isto.caminho(relativo), isto.caminho(diretorioPacotes()))
+            } senao {
+                situacao = isto.git.clonarCommit(pacote.urlRepositorio, isto.caminho(relativo), pacote.tag, pacote.hashCommit)
+            }
+        }
+        se situacao == jaInstalado() {
+            isto.saida("  " + isto.terminal.marca("=", "2") + isto.terminal.pacote(resolvido.nome, pacote.versao) + isto.terminal.tenue(" (" + realizacao + ") já instalado"))
+        } senao {
+            isto.saida("  " + isto.terminal.marca("+", "1;32") + isto.terminal.pacote(resolvido.nome, pacote.versao) + isto.terminal.tenue(" (" + realizacao + ") → ") + relativo)
+        }
+    }
+
+    // Executa o npm no diretório do projeto.
+    executarNpm(argumentos: texto[]) {
+        var processo = importar("processo")
+        se isto.simulado {
+            isto.chamadasNpm.adicionar(argumentos.juntar(" "))
+            retorna
+        }
+        // A saída do npm não pode se misturar com a barra de progresso.
+        isto.terminal.esconderProgresso()
+        var npm = "npm"
+        se processo.sistemaOperacional() == "windows" {
+            npm = "npm.cmd"
+        }
+        var codigo: inteiro = processo.executar(npm, argumentos, isto.opcoes.diretorio)
+        se codigo != 0 {
+            falhar ErroInstalacao("erro ao executar npm " + argumentos.juntar(" ") + ": código de saída " + texto(codigo))
+        }
+    }
+}

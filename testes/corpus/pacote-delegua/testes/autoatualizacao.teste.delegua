@@ -1,0 +1,108 @@
+// Testes do comando atualizar-se: consulta da versão mais recente (contra a imitação da API
+// do GitHub em testes/utilitarios/pacoteca-api-falsa.js), comparação de versões e montagem do comando do
+// instalador. A instalação em si (que baixa do GitHub) é verificada à parte, à mão.
+importar { Verificador } de "./verificador"
+importar { Cli, versaoPrograma } de "../fontes/cli"
+importar { versaoDaTag, buscarUltimaVersao, compararTextosVersao, urlInstalador, comandoInstalador, aspasSimplesPowerShell, caminhoAntigo, removerAntigo, ErroAutoatualizacao } de "../fontes/autoatualizacao"
+
+var v = Verificador("autoatualizacao")
+var arquivos = importar("arquivos")
+var processo = importar("processo")
+
+var porta = processo.variavelAmbiente("PORTA_REGISTRO")
+se porta == nulo ou porta == "" {
+    escreva("autoatualizacao: PORTA_REGISTRO não definida (execute pelo testes/executar.sh)")
+    processo.sair(1)
+}
+var url = "http://127.0.0.1:" + porta
+
+funcao cliTeste(url: texto, tag: texto): Cli {
+    var cli = Cli(url, "", "")
+    cli.imprimir = falso
+    cli.urlLancamentos = url + "/__lancamentos/" + tag
+    retorna cli
+}
+
+// versaoDaTag
+v.igual(versaoDaTag("v1.2.3"), "1.2.3", "tira o v")
+v.igual(versaoDaTag(" 1.2.3 "), "1.2.3", "sem v")
+v.igual(versaoDaTag(""), "", "vazia")
+
+// compararTextosVersao
+v.verificar(compararTextosVersao("0.10.0", "0.9.0") == 1, "0.10.0 > 0.9.0")
+v.verificar(compararTextosVersao("1.0.0-rc.1", "1.0.0") == -1, "pré-lançamento é menor")
+v.verificar(compararTextosVersao("0.3.0", "0.3.0") == 0, "iguais")
+
+// buscarUltimaVersao
+v.igual(buscarUltimaVersao(url + "/__lancamentos/v7.8.9"), "7.8.9", "tag_name da API")
+var falhou = falso
+tente {
+    buscarUltimaVersao(url + "/__lancamentos/sem-user-agent")
+} pegue (erro: ErroAutoatualizacao) {
+    falhou = verdadeiro
+    v.contem(erro.mensagem, "403", "mensagem com o código")
+}
+v.verificar(falhou, "código diferente de 200 falha")
+falhou = falso
+tente {
+    buscarUltimaVersao(url + "/__lancamentos/principal")
+} pegue (erro: ErroAutoatualizacao) {
+    falhou = verdadeiro
+}
+v.verificar(falhou, "tag que não é versão falha")
+
+// Instalador fixado na tag da versão
+v.igual(urlInstalador("1.2.3", verdadeiro), "https://raw.githubusercontent.com/DesignLiquido/pacote-delegua/v1.2.3/instalar.ps1", "url do instalar.ps1")
+v.igual(urlInstalador("1.2.3", falso), "https://raw.githubusercontent.com/DesignLiquido/pacote-delegua/v1.2.3/instalar.sh", "url do instalar.sh")
+v.igual(aspasSimplesPowerShell("C:\\O'Brien\\bin"), "'C:\\O''Brien\\bin'", "aspas do PowerShell")
+
+var windows = comandoInstalador("1.2.3", "C:\\pacote\\bin", verdadeiro)
+v.igual(windows.programa, "powershell", "programa no Windows")
+var script: texto = windows.argumentos[windows.argumentos.tamanho() - 1]
+v.contem(script, "-d 'C:\\pacote\\bin' -v '1.2.3' --no-path", "opções do instalar.ps1")
+
+var unix = comandoInstalador("1.2.3", "/home/a b/bin", falso)
+v.igual(unix.programa, "sh", "programa fora do Windows")
+v.verificar(unix.argumentos.tamanho() == 6, "argumentos do sh")
+var diretorioUnix: texto = unix.argumentos[4]
+v.igual(diretorioUnix, "/home/a b/bin", "diretório como argumento, sem interpretação do shell")
+var codigoUnix: texto = unix.argumentos[1]
+v.contem(codigoUnix, "--no-path", "não mexe no perfil do shell")
+
+// removerAntigo
+var base = arquivos.juntarCaminhos(arquivos.diretorioAtual(), "tmp-autoatualizacao-teste")
+arquivos.remover(base)
+arquivos.criarDiretorio(base)
+var executavel = arquivos.juntarCaminhos(base, "pacote")
+v.igual(caminhoAntigo(executavel), executavel + ".antigo", "nome do antigo")
+v.verificar(removerAntigo(executavel), "sem antigo")
+arquivos.escreverTexto(caminhoAntigo(executavel), "x")
+v.verificar(removerAntigo(executavel), "remove o antigo")
+v.verificar(nao arquivos.existe(caminhoAntigo(executavel)), "antigo apagado")
+arquivos.remover(base)
+
+// Comando atualizar-se (sem instalar)
+var mais = cliTeste(url, "v99.0.0")
+v.verificar(mais.executar(["atualizar-se", "--verificar"]) == 0, "verificar: " + mais.textoErros)
+v.contem(mais.textoSaida, "Nova versão disponível: 99.0.0", "versão nova anunciada")
+
+var mesma = cliTeste(url, "v" + versaoPrograma())
+v.verificar(mesma.executar(["atualizar-se", "--verificar"]) == 0, "verificar na mesma versão")
+v.contem(mesma.textoSaida, "versão mais recente", "sem versão nova")
+v.verificar(mesma.executar(["atualizar-se"]) == 0, "atualizar-se na mesma versão")
+v.contem(mesma.textoSaida, "já está na versão", "nada a instalar")
+
+var antiga = cliTeste(url, "v0.0.1")
+v.verificar(antiga.executar(["atualizar-se"]) == 0, "lançamento mais antigo que a versão atual")
+v.contem(antiga.textoSaida, "já está na versão", "não volta de versão sem --versao")
+
+var invalida = cliTeste(url, "v1.0.0")
+v.verificar(invalida.executar(["atualizar-se", "--versao", "abc"]) == 1, "versão inválida falha")
+v.contem(invalida.textoErros, "versão inválida", "mensagem da versão inválida")
+v.verificar(invalida.executar(["atualizar-se", "extra"]) == 1, "argumento posicional falha")
+
+var cliAjuda = cliTeste(url, "v1.0.0")
+cliAjuda.executar(["--help"])
+v.contem(cliAjuda.textoSaida, "atualizar-se     Atualiza o próprio pacote", "lista de comandos")
+
+v.finalizar()

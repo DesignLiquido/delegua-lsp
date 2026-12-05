@@ -1,0 +1,472 @@
+// Comandos oferecidos pelos pacotes instalados (`pacote executar`). Um pacote os declara no
+// pacoteca.jsonc, com o programa Delégua de cada um, relativo à raiz do pacote:
+//
+//   "executaveis": { "liquido": "fontes/ilc.delegua" }
+
+importar { PacotecaJsonc, lerPacotecaJsonc, nomeManifesto } de "./modelos"
+importar { ErroJsonc } de "./jsonc"
+importar { caminhoEhAbsoluto, normalizarCaminho } de "./origem"
+importar { ehNomeManifestoValido } de "./manifesto"
+
+classe ErroExecutavel herda Excecao {
+    construtor(mensagem: texto) {
+        super.construtor(mensagem)
+    }
+}
+
+// Onde ficam os atalhos dos comandos, dentro do diretório de pacotes.
+funcao diretorioAtalhos(): texto {
+    retorna ".bin"
+}
+
+classe Executavel {
+    comando: texto
+    pacote: texto
+    // Caminho absoluto do programa.
+    programa: texto
+
+    construtor(comando: texto, pacote: texto, programa: texto) {
+        isto.comando = comando
+        isto.pacote = pacote
+        isto.programa = programa
+    }
+}
+
+// Programa de um comando: um arquivo .delegua dentro do pacote.
+funcao ehProgramaValido(programa: texto): lógico {
+    var normalizado: texto = normalizarCaminho(programa)
+    se caminhoEhAbsoluto(normalizado) ou normalizado == ".." ou normalizado.comecaCom("../") {
+        retorna falso
+    }
+    retorna normalizado.terminaCom(".delegua")
+}
+
+// Diretório que contém `pacotes/`, a partir de `inicio` e subindo até a raiz ("" se não há).
+funcao encontrarProjeto(inicio: texto): texto {
+    var arquivos = importar("arquivos")
+    var atual: texto = arquivos.caminhoAbsoluto(inicio)
+    var anterior = ""
+    enquanto atual != anterior {
+        se arquivos.existe(arquivos.juntarCaminhos(atual, "pacotes")) {
+            retorna atual
+        }
+        anterior = atual
+        atual = arquivos.diretorioPai(atual)
+    }
+    retorna ""
+}
+
+// Comandos dos pacotes instalados para uma realização, acrescentados a `destino`. Declarações
+// inválidas são ignoradas.
+funcao lerExecutaveis(projeto: texto, realizacao: texto, destino: Executavel[]) {
+    var arquivos = importar("arquivos")
+    var base: texto = arquivos.juntarCaminhos(arquivos.juntarCaminhos(projeto, "pacotes"), realizacao)
+    se nao arquivos.existe(base) {
+        retorna
+    }
+    var nomes: texto[] = arquivos.listarDiretorio(base)
+    para cada nome em nomes {
+        var diretorio: texto = arquivos.juntarCaminhos(base, nome)
+        var caminhoManifesto: texto = arquivos.juntarCaminhos(diretorio, nomeManifesto())
+        // Diretórios que começam com "." são instalações temporárias.
+        se nao nome.comecaCom(".") e arquivos.existe(caminhoManifesto) {
+            var manifesto = PacotecaJsonc()
+            var conteudo: texto = arquivos.lerTexto(caminhoManifesto)
+            tente {
+                manifesto = lerPacotecaJsonc(conteudo)
+            } pegue (erro: ErroJsonc) {
+                manifesto = PacotecaJsonc()
+            }
+            var comandos: texto[] = manifesto.executaveis.chaves()
+            var ordenados: texto[] = comandos.ordenar()
+            para cada comando em ordenados {
+                var programa: texto = manifesto.executaveis[comando]
+                se ehNomeManifestoValido(comando) e ehProgramaValido(programa) {
+                    destino.adicionar(Executavel(comando, nome, arquivos.juntarCaminhos(diretorio, normalizarCaminho(programa))))
+                }
+            }
+        }
+    }
+}
+
+// Indica se o interpretador procura pacotes em pacotes/llvm antes de pacotes/node.
+funcao prefereLlvm(interpretador: texto): lógico {
+    var arquivos = importar("arquivos")
+    var nome: texto = arquivos.nomeBase(interpretador)
+    retorna nome.comecaCom("deldel")
+}
+
+// Comandos instalados, uma vez por pacote, da realização que o interpretador usa.
+funcao listarExecutaveis(projeto: texto, interpretador: texto): Executavel[] {
+    var todos: Executavel[] = []
+    se prefereLlvm(interpretador) {
+        lerExecutaveis(projeto, "llvm", todos)
+        lerExecutaveis(projeto, "node", todos)
+    } senao {
+        lerExecutaveis(projeto, "node", todos)
+        lerExecutaveis(projeto, "llvm", todos)
+    }
+    var vistos: dicionário = {}
+    var unicos: Executavel[] = []
+    para cada executavel em todos {
+        var chave = executavel.comando + " " + executavel.pacote
+        se nao vistos.contem(chave) {
+            vistos[chave] = "sim"
+            unicos.adicionar(executavel)
+        }
+    }
+    retorna unicos
+}
+
+// O executável de um comando. Se mais de um pacote o oferece, vale o que tem o mesmo nome do
+// comando; sem ele, é um erro.
+funcao encontrarExecutavel(executaveis: Executavel[], comando: texto): Executavel {
+    var pacotes: texto[] = []
+    var encontrado = Executavel("", "", "")
+    para cada executavel em executaveis {
+        se executavel.comando == comando {
+            se executavel.pacote == comando {
+                retorna executavel
+            }
+            pacotes.adicionar(executavel.pacote)
+            encontrado = executavel
+        }
+    }
+    se pacotes.tamanho() == 0 {
+        falhar ErroExecutavel("nenhum pacote instalado oferece o comando '" + comando + "'")
+    }
+    se pacotes.tamanho() > 1 {
+        falhar ErroExecutavel("o comando '" + comando + "' é oferecido por mais de um pacote: " + pacotes.juntar(", "))
+    }
+    retorna encontrado
+}
+
+// Caminho de um executável no PATH, ou "".
+funcao encontrarNoPath(nome: texto): texto {
+    var arquivos = importar("arquivos")
+    var processo = importar("processo")
+    var caminhos = processo.variavelAmbiente("PATH")
+    se caminhos == nulo {
+        retorna ""
+    }
+    var separador = ":"
+    var arquivo = nome
+    se processo.sistemaOperacional() == "windows" {
+        separador = ";"
+        arquivo = nome + ".exe"
+    }
+    var lista: texto = caminhos
+    var diretorios: texto[] = lista.dividir(separador)
+    para cada diretorio em diretorios {
+        se diretorio != "" {
+            var candidato: texto = arquivos.juntarCaminhos(diretorio, arquivo)
+            se arquivos.existe(candidato) {
+                retorna candidato
+            }
+        }
+    }
+    retorna ""
+}
+
+// Interpretador dos comandos: a variável PACOTE_INTERPRETADOR; sem ela, o `deldel`, se estiver
+// no PATH; senão, o `delegua`.
+funcao interpretadorPadrao(): texto {
+    var processo = importar("processo")
+    var configurado = processo.variavelAmbiente("PACOTE_INTERPRETADOR")
+    se configurado != nulo e configurado != "" {
+        var escolhido: texto = configurado
+        retorna escolhido
+    }
+    var deldel: texto = encontrarNoPath("deldel")
+    se deldel != "" {
+        retorna deldel
+    }
+    retorna "delegua"
+}
+
+// Executa um comando no diretório atual e devolve o código de saída.
+funcao executarComandoInstalado(executavel: Executavel, interpretador: texto, argumentos: texto[]): inteiro {
+    var arquivos = importar("arquivos")
+    var processo = importar("processo")
+    se nao arquivos.existe(executavel.programa) {
+        falhar ErroExecutavel("o programa do comando '" + executavel.comando + "' não existe: " + executavel.programa)
+    }
+    var completos: texto[] = [executavel.programa, "--"]
+    para cada argumento em argumentos {
+        completos.adicionar(argumento)
+    }
+    var codigo: inteiro = processo.executar(interpretador, completos, "")
+    se codigo < 0 {
+        falhar ErroExecutavel("não foi possível executar o interpretador '" + interpretador + "' (instale o deldel ou o delegua, ou defina PACOTE_INTERPRETADOR)")
+    }
+    retorna codigo
+}
+
+// Apaga os atalhos, gravados pelo pacote, de comandos que não existem mais.
+funcao removerAtalhosAntigos(diretorio: texto, executaveis: Executavel[]) {
+    var arquivos = importar("arquivos")
+    var atuais: dicionário = {}
+    para cada executavel em executaveis {
+        atuais[executavel.comando] = "sim"
+        atuais[executavel.comando + ".cmd"] = "sim"
+    }
+    var nomes: texto[] = arquivos.listarDiretorio(diretorio)
+    para cada nome em nomes {
+        se nao atuais.contem(nome) {
+            var caminho: texto = arquivos.juntarCaminhos(diretorio, nome)
+            var conteudo: texto = arquivos.lerTexto(caminho)
+            se conteudo != nulo {
+                se conteudo.inclui("pacote executar --diretorio") {
+                    arquivos.remover(caminho)
+                }
+            }
+        }
+    }
+}
+
+// Nomes dos scripts de ativação do ambiente, que nenhum comando de pacote pode usar.
+funcao ehNomeReservado(comando: texto): lógico {
+    retorna comando == "ativar" ou comando == "desativar"
+}
+
+// Texto entre aspas simples para o sh.
+funcao aspasSh(valor: texto): texto {
+    retorna "'" + valor.substituir("'", "'\\''") + "'"
+}
+
+// Texto entre aspas simples para o PowerShell.
+funcao aspasPowerShell(valor: texto): texto {
+    retorna "'" + valor.substituir("'", "''") + "'"
+}
+
+// Caminho como o sh o entende: no Windows (Git Bash, MSYS), "C:\a\b" vira "/c/a/b".
+funcao caminhoSh(caminho: texto, windows: lógico): texto {
+    se nao windows {
+        retorna caminho
+    }
+    var barras: texto = caminho.substituir("\\", "/")
+    se barras.tamanho() >= 2 e barras.subtexto(1, 2) == ":" {
+        var unidade: texto = barras.subtexto(0, 1)
+        retorna "/" + unidade.minusculo() + barras.subtexto(2, barras.tamanho())
+    }
+    retorna barras
+}
+
+// Script `ativar` para sh, bash e zsh: `. pacotes/.bin/ativar`.
+funcao scriptAtivarSh(projeto: texto, nome: texto, windows: lógico): texto {
+    var arquivos = importar("arquivos")
+    var bin: texto = caminhoSh(arquivos.juntarCaminhos(arquivos.juntarCaminhos(projeto, "pacotes"), diretorioAtalhos()), windows)
+    // "$" e "{" separados: "${...}" num texto é interpolação.
+    var ch = "$" + "{"
+    var linhas: texto[] = [
+        "# Gerado pelo pacote. Ativa o ambiente do projeto: os comandos dos pacotes instalados",
+        "# ficam no PATH desta sessão do shell.",
+        "#",
+        "# Uso:        . pacotes/.bin/ativar",
+        "# Para sair:  desativar",
+        "",
+        "desativar() {",
+        "    if [ -n \"" + ch + "_PACOTE_PATH_ANTIGO+x}\" ]; then",
+        "        PATH=\"$_PACOTE_PATH_ANTIGO\"",
+        "        export PATH",
+        "        unset _PACOTE_PATH_ANTIGO",
+        "    fi",
+        "    if [ -n \"" + ch + "_PACOTE_PS1_ANTIGO+x}\" ]; then",
+        "        PS1=\"$_PACOTE_PS1_ANTIGO\"",
+        "        unset _PACOTE_PS1_ANTIGO",
+        "    fi",
+        "    unset PACOTE_AMBIENTE",
+        "    hash -r 2>/dev/null || true",
+        "    if [ \"" + ch + "1:-}\" != \"manter\" ]; then",
+        "        unset -f desativar",
+        "    fi",
+        "}",
+        "",
+        "# Outro ambiente ativo é desfeito antes.",
+        "desativar manter",
+        "",
+        "PACOTE_AMBIENTE=" + aspasSh(projeto.substituir("\\", "/")),
+        "export PACOTE_AMBIENTE",
+        "_PACOTE_PATH_ANTIGO=\"$PATH\"",
+        "PATH=" + aspasSh(bin) + "\":$PATH\"",
+        "export PATH",
+        "if [ -z \"" + ch + "PACOTE_SEM_PROMPT:-}\" ]; then",
+        "    _PACOTE_PS1_ANTIGO=\"" + ch + "PS1:-}\"",
+        "    PS1=" + aspasSh("(" + nome + ") ") + "\"" + ch + "PS1:-}\"",
+        "fi",
+        "hash -r 2>/dev/null || true",
+        "if ! command -v pacote >/dev/null 2>&1; then",
+        "    echo \"aviso: o programa 'pacote' não está no PATH, e os comandos do ambiente precisam dele\" >&2",
+        "fi",
+        ""
+    ]
+    retorna linhas.juntar("\n")
+}
+
+// Script `ativar.ps1` para o PowerShell: `. .\pacotes\.bin\ativar.ps1`.
+funcao scriptAtivarPowerShell(projeto: texto, nome: texto): texto {
+    var linhas: texto[] = [
+        "# Gerado pelo pacote. Ativa o ambiente do projeto: os comandos dos pacotes instalados",
+        "# ficam no PATH desta sessão do PowerShell.",
+        "#",
+        "# Uso:        . .\\pacotes\\.bin\\ativar.ps1",
+        "# Para sair:  desativar",
+        "",
+        "function global:desativar([switch]$Manter) {",
+        "    if (Test-Path Env:_PACOTE_PATH_ANTIGO) {",
+        "        $env:PATH = $env:_PACOTE_PATH_ANTIGO",
+        "        Remove-Item Env:_PACOTE_PATH_ANTIGO",
+        "    }",
+        "    if (Test-Path Variable:global:_PACOTE_PROMPT_ANTIGO) {",
+        "        $function:global:prompt = $global:_PACOTE_PROMPT_ANTIGO",
+        "        Remove-Variable -Scope Global -Name _PACOTE_PROMPT_ANTIGO",
+        "    }",
+        "    if (Test-Path Env:PACOTE_AMBIENTE) {",
+        "        Remove-Item Env:PACOTE_AMBIENTE",
+        "    }",
+        "    if (-not $Manter) {",
+        "        Remove-Item Function:desativar",
+        "    }",
+        "}",
+        "",
+        "# Outro ambiente ativo é desfeito antes.",
+        "desativar -Manter",
+        "",
+        "$env:PACOTE_AMBIENTE = " + aspasPowerShell(projeto),
+        "$env:_PACOTE_PATH_ANTIGO = $env:PATH",
+        "$env:PATH = (Join-Path (Join-Path $env:PACOTE_AMBIENTE 'pacotes') '.bin') + [IO.Path]::PathSeparator + $env:PATH",
+        "if (-not $env:PACOTE_SEM_PROMPT) {",
+        "    $global:_PACOTE_PROMPT_ANTIGO = $function:prompt",
+        "    function global:prompt {",
+        "        Write-Host -NoNewline " + aspasPowerShell("(" + nome + ") "),
+        "        & $global:_PACOTE_PROMPT_ANTIGO",
+        "    }",
+        "}",
+        "if (-not (Get-Command pacote -ErrorAction SilentlyContinue)) {",
+        "    Write-Warning \"o programa 'pacote' não está no PATH, e os comandos do ambiente precisam dele\"",
+        "}",
+        ""
+    ]
+    retorna linhas.juntar("\n")
+}
+
+// Linhas do cmd.exe que desfazem o ambiente ativo.
+funcao linhasDesativarCmd(): texto[] {
+    var linhas: texto[] = [
+        "if defined _PACOTE_PATH_ANTIGO set \"PATH=%_PACOTE_PATH_ANTIGO%\"",
+        "if defined _PACOTE_PROMPT_ANTIGO set \"PROMPT=%_PACOTE_PROMPT_ANTIGO%\"",
+        "set \"_PACOTE_PATH_ANTIGO=\"",
+        "set \"_PACOTE_PROMPT_ANTIGO=\"",
+        "set \"PACOTE_AMBIENTE=\""
+    ]
+    retorna linhas
+}
+
+// Script `ativar.bat` para o cmd.exe: `pacotes\.bin\ativar`.
+funcao scriptAtivarCmd(projeto: texto, nome: texto): texto {
+    var linhas: texto[] = [
+        "@echo off",
+        "rem Gerado pelo pacote. Ativa o ambiente do projeto: os comandos dos pacotes instalados",
+        "rem ficam no PATH desta sessão do cmd.exe.",
+        "rem",
+        "rem Uso:        pacotes\\.bin\\ativar",
+        "rem Para sair:  desativar",
+        "",
+        "rem Outro ambiente ativo é desfeito antes."
+    ]
+    var desfazer: texto[] = linhasDesativarCmd()
+    para cada linha em desfazer {
+        linhas.adicionar(linha)
+    }
+    var resto: texto[] = [
+        "",
+        "set \"PACOTE_AMBIENTE=" + projeto + "\"",
+        "set \"_PACOTE_PATH_ANTIGO=%PATH%\"",
+        "set \"PATH=%PACOTE_AMBIENTE%\\pacotes\\.bin;%PATH%\"",
+        "if defined PACOTE_SEM_PROMPT goto :verificar",
+        "if not defined PROMPT set \"PROMPT=$P$G\"",
+        "set \"_PACOTE_PROMPT_ANTIGO=%PROMPT%\"",
+        "set \"PROMPT=(" + nome + ") %PROMPT%\"",
+        ":verificar",
+        "where pacote >nul 2>nul || >&2 echo aviso: o programa 'pacote' nao esta no PATH, e os comandos do ambiente precisam dele",
+        ""
+    ]
+    para cada linha em resto {
+        linhas.adicionar(linha)
+    }
+    retorna linhas.juntar("\r\n")
+}
+
+// Script `desativar.bat` para o cmd.exe.
+funcao scriptDesativarCmd(): texto {
+    var linhas: texto[] = ["@echo off", "rem Gerado pelo pacote. Desfaz o ambiente ativado por pacotes\\.bin\\ativar."]
+    var desfazer: texto[] = linhasDesativarCmd()
+    para cada linha em desfazer {
+        linhas.adicionar(linha)
+    }
+    linhas.adicionar("")
+    retorna linhas.juntar("\r\n")
+}
+
+// Nome do projeto no prompt do ambiente: o do pacoteca.jsonc ou, sem ele, o do diretório.
+funcao nomeDoAmbiente(projeto: texto): texto {
+    var arquivos = importar("arquivos")
+    var caminho: texto = arquivos.juntarCaminhos(projeto, nomeManifesto())
+    se arquivos.existe(caminho) {
+        var conteudo: texto = arquivos.lerTexto(caminho)
+        tente {
+            var manifesto = lerPacotecaJsonc(conteudo)
+            se manifesto.nome != "" {
+                var nome: texto = manifesto.nome
+                retorna nome
+            }
+        } pegue (erro: ErroJsonc) {
+        }
+    }
+    var base: texto = arquivos.nomeBase(projeto)
+    retorna base
+}
+
+// Grava em pacotes/.bin os scripts que ativam o ambiente do projeto (ativar, ativar.ps1,
+// ativar.bat e desativar.bat).
+funcao gravarScriptsAmbiente(projeto: texto, diretorio: texto) {
+    var arquivos = importar("arquivos")
+    var processo = importar("processo")
+    var windows: lógico = processo.sistemaOperacional() == "windows"
+    var absoluto: texto = arquivos.caminhoAbsoluto(projeto)
+    var nome: texto = nomeDoAmbiente(absoluto)
+    var ativar: texto = arquivos.juntarCaminhos(diretorio, "ativar")
+    arquivos.escreverTexto(ativar, scriptAtivarSh(absoluto, nome, windows))
+    arquivos.escreverTexto(ativar + ".ps1", scriptAtivarPowerShell(absoluto, nome))
+    arquivos.escreverTexto(ativar + ".bat", scriptAtivarCmd(absoluto, nome))
+    arquivos.escreverTexto(arquivos.juntarCaminhos(diretorio, "desativar.bat"), scriptDesativarCmd())
+}
+
+// Grava os atalhos dos comandos em pacotes/.bin (um para o sh e um para o cmd.exe), e os
+// scripts de ativação do ambiente. Os atalhos chamam `pacote executar`, que precisa estar no
+// PATH.
+funcao gravarAtalhos(projeto: texto) {
+    var arquivos = importar("arquivos")
+    var todos: Executavel[] = listarExecutaveis(projeto, "")
+    var executaveis: Executavel[] = []
+    para cada candidato em todos {
+        se nao ehNomeReservado(candidato.comando) {
+            executaveis.adicionar(candidato)
+        }
+    }
+    var diretorio: texto = arquivos.juntarCaminhos(arquivos.juntarCaminhos(projeto, "pacotes"), diretorioAtalhos())
+    se arquivos.existe(diretorio) {
+        removerAtalhosAntigos(diretorio, executaveis)
+    }
+    arquivos.criarDiretorio(diretorio)
+    gravarScriptsAmbiente(projeto, diretorio)
+    para cada executavel em executaveis {
+        var caminho: texto = arquivos.juntarCaminhos(diretorio, executavel.comando)
+        var conteudoSh = "#!/usr/bin/env sh\nexec pacote executar --diretorio \"$(cd \"$(dirname \"$0\")/../..\" && pwd)\" " + executavel.comando + " -- \"$@\"\n"
+        var conteudoCmd = "@pacote executar --diretorio \"%~dp0..\\..\" " + executavel.comando + " -- %*\r\n"
+        arquivos.escreverTexto(caminho, conteudoSh)
+        // rwxr-xr-x
+        arquivos.definirPermissoes(caminho, 493)
+        arquivos.escreverTexto(caminho + ".cmd", conteudoCmd)
+    }
+}

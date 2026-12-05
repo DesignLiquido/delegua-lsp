@@ -284,10 +284,10 @@
   dependencies:
     lodash "^4.17.21"
 
-"@designliquido/delegua@^1.28.10":
-  version "1.28.10"
-  resolved "https://registry.yarnpkg.com/@designliquido/delegua/-/delegua-1.28.10.tgz#0d89ddfe7e93fac36d4c0dd52bf65bf93f4774b8"
-  integrity sha512-QEa56WBkO+Bxvpd36Dd3LwRb62OWhU2zTmkXNK14palpE/OS5n1lO5mNNIKtwu8WGcR/Ew8AWiKbwFkBf8tuNA==
+"@designliquido/delegua@^1.29.0":
+  version "1.29.0"
+  resolved "https://registry.yarnpkg.com/@designliquido/delegua/-/delegua-1.29.0.tgz#8e1357b61cde0a2042b6a170edc0ba0be7e26a11"
+  integrity sha512-mpvN8qiFDRNdTvcEYFvZns9uefYvqgxboM2R9XGZ5eanXXb3UK7kGsjOL4We9Bt53oqhnSIo56oYzWOnZLXeGg==
   dependencies:
     antlr4ts "^0.5.0-alpha.4"
     browser-process-hrtime "^1.0.0"

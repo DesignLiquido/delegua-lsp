@@ -2,11 +2,10 @@ import { AnalisadorSemantico } from '@designliquido/delegua/analisador-semantico
 import { Lexador, LexadorPitugues } from '@designliquido/delegua/lexador';
 import { AvaliadorSintatico, AvaliadorSintaticoPitugues } from '@designliquido/delegua/avaliador-sintatico';
 import { AnalisadorSemanticoPitugues } from '@designliquido/delegua/analisador-semantico/dialetos';
-import { AvaliadorSintaticoInterface, LexadorInterface, SimboloInterface } from '@designliquido/delegua/interfaces';
-import { AnalisadorSemanticoInterface } from '@designliquido/delegua/interfaces/analisador-semantico-interface';
+import { SimboloInterface } from '@designliquido/delegua/interfaces';
 import { Classe, Declaracao } from '@designliquido/delegua/declaracoes';
 import { cyrb53 } from '@designliquido/delegua';
-import { Diagnostic, DiagnosticSeverity, Range } from 'vscode-languageserver-types';
+import { Diagnostic } from 'vscode-languageserver-types';
 
 import { LexadorBirl } from '@designliquido/birl/lexador';
 import { AvaliadorSintaticoBirl } from '@designliquido/birl/avaliador-sintatico';
@@ -26,96 +25,121 @@ import { AnalisadorSemanticoPortugolStudio } from '@designliquido/portugol-studi
 
 import { LexadorVisuAlg, AvaliadorSintaticoVisuAlg, AnalisadorSemanticoVisuAlg } from '@designliquido/visualg';
 
+import { AnalisadorSemanticoTestes } from './analise/analisador-semantico-testes';
+import {
+    AvaliadorSintaticoComImportacao,
+    criarContextoImportacao,
+    uriParaCaminho,
+} from './analise/avaliador-sintatico-com-importacao';
 import { definirResultado, obterDiagnosticos, obterResultadoValido } from './analise/cache-analise';
 import { definirDefinicoes } from './analise/cache-definicoes';
+import {
+    calcularIntervalosComErroSintatico,
+    filtrarDiagnosticosSemanticosAposErroSintatico,
+    formatarDiagnosticosAnaliseSemantica,
+    formatarDiagnosticosAvaliacaoSintatica,
+} from './analise/diagnosticos';
+import { AmbienteLSPInterface } from './interfaces/ambiente-lsp-interface';
 import { DocumentoLSPInterface } from './interfaces/documento-lsp-interface';
+import {
+    AnalisadoresDialetoInterface,
+    FabricaAnalisadoresDialeto,
+    OpcoesAnaliseInterface,
+} from './interfaces/opcoes-analise-interface';
 import { obterExtensao } from './utilitarios/documento';
 
-const mapaSeveridadeDiagnosticos: Record<string | number, DiagnosticSeverity> = {
-    0: DiagnosticSeverity.Error,
-    1: DiagnosticSeverity.Warning,
-    2: DiagnosticSeverity.Information,
-    3: DiagnosticSeverity.Hint,
-    'erro': DiagnosticSeverity.Error,
-    'aviso': DiagnosticSeverity.Warning,
-    'informacao': DiagnosticSeverity.Information,
-    'dica': DiagnosticSeverity.Hint,
-};
+export const EXTENSOES_SUPORTADAS = ['alg', 'birl', 'delegua', 'mapler', 'pitu', 'pitugues', 'por', 'poti', 'potigol', 'visualg'];
 
-function formatarDiagnosticosAvaliacaoSintatica(
-    erros: any[],
-    linhas: string[]
-): Diagnostic[] {
-    const diagnosticos: Diagnostic[] = [];
-    for (const erro of erros) {
-        if (!erro?.simbolo?.linha) {
-            continue;
-        }
-        const numeroLinha = Math.max(0, Number(erro.simbolo.linha) - 1);
-        if (numeroLinha >= linhas.length) {
-            continue;
-        }
-        const textoLinha = linhas[numeroLinha];
-        // Static imports used by this package are not recognized by the legacy parser.
-        if (/^\s*importar\s+\{.*\}\s+de\s+/.test(textoLinha)) {
-            continue;
-        }
-        const range: Range = {
-            start: { line: numeroLinha, character: 0 },
-            end: { line: numeroLinha, character: textoLinha.length },
-        };
-        diagnosticos.push({
-            range,
-            message: String(erro.message),
-            severity: DiagnosticSeverity.Error,
-            source: 'delegua',
-        });
-    }
-    return diagnosticos;
+/**
+ * Classes que o interpretador define em tempo de execução, sem declaração em
+ * código. São registradas como marcadores sem membros, para que possam ser
+ * usadas como superclasses mesmo com versões do núcleo que não as conhecem;
+ * versões que as conhecem mantêm os membros nativos.
+ */
+export function criarClassesNativasDelegua(): Classe[] {
+    return ['Excecao'].map(nomeClasse => new Classe(
+        {
+            tipo: 'IDENTIFICADOR',
+            lexema: nomeClasse,
+            literal: null,
+            linha: 0,
+            hashArquivo: -1,
+        } as SimboloInterface,
+        [],
+        []
+    ));
 }
 
-function formatarDiagnosticosAnaliseSemantica(
-    diagnosticosSemanticos: any[],
-    linhas: string[]
-): Diagnostic[] {
-    const diagnosticos: Diagnostic[] = [];
-    for (const diag of diagnosticosSemanticos) {
-        if (!diag?.simbolo?.linha) {
-            continue;
-        }
-        const numeroLinha = Math.max(0, Number(diag.simbolo.linha) - 1);
-        if (numeroLinha >= linhas.length) {
-            continue;
-        }
-        const textoLinha = linhas[numeroLinha];
-        const colunaInicio = diag.simbolo.colunaInicio ?? 0;
-        const colunaFim = diag.simbolo.colunaFim ?? textoLinha.length;
-        const range: Range = {
-            start: { line: numeroLinha, character: colunaInicio },
-            end: { line: numeroLinha, character: colunaFim },
-        };
-        diagnosticos.push({
-            range,
-            message: String(diag.mensagem || diag.message || 'Erro semântico'),
-            severity: mapaSeveridadeDiagnosticos[diag.tipo ?? 0] ?? DiagnosticSeverity.Warning,
-            source: 'delegua',
-        });
-    }
-    return diagnosticos;
+/** Analisadores padrão de cada dialeto. */
+const fabricasPadrao: { [extensao: string]: FabricaAnalisadoresDialeto } = {
+    birl: () => ({
+        lexador: new LexadorBirl(),
+        avaliadorSintatico: new AvaliadorSintaticoBirl(),
+        analisadorSemantico: new AnalisadorSemanticoBirl(),
+    }),
+    mapler: () => ({
+        lexador: new LexadorMapler(),
+        avaliadorSintatico: new AvaliadorSintaticoMapler(),
+        analisadorSemantico: new AnalisadorSemanticoMapler(),
+    }),
+    delegua: (documento, ambiente) => ({
+        lexador: new Lexador(),
+        // Com acesso a arquivos, as importações são resolvidas e os nomes
+        // importados recebem seus tipos; sem ele, são tratados como `qualquer`.
+        avaliadorSintatico: ambiente
+            ? new AvaliadorSintaticoComImportacao(criarContextoImportacao(ambiente), uriParaCaminho(documento.uri))
+            : new AvaliadorSintatico(),
+        analisadorSemantico: new AnalisadorSemantico(),
+    }),
+    pitugues: () => ({
+        lexador: new LexadorPitugues(),
+        avaliadorSintatico: new AvaliadorSintaticoPitugues(),
+        analisadorSemantico: new AnalisadorSemanticoPitugues(),
+    }),
+    potigol: () => ({
+        lexador: new LexadorPotigol(),
+        avaliadorSintatico: new AvaliadorSintaticoPotigol(),
+        analisadorSemantico: new AnalisadorSemanticoPotigol(),
+    }),
+    visualg: () => ({
+        lexador: new LexadorVisuAlg(),
+        avaliadorSintatico: new AvaliadorSintaticoVisuAlg(),
+        analisadorSemantico: new AnalisadorSemanticoVisuAlg(),
+    }),
+    por: () => ({
+        lexador: new LexadorPortugolStudio(),
+        avaliadorSintatico: new AvaliadorSintaticoPortugolStudio(),
+        analisadorSemantico: new AnalisadorSemanticoPortugolStudio(),
+    }),
+};
+
+const aliasesExtensao: { [extensao: string]: string } = {
+    pitu: 'pitugues',
+    poti: 'potigol',
+    alg: 'visualg',
+};
+
+/** Extensão canônica de um dialeto (`pitu` → `pitugues`, `alg` → `visualg`, etc.). */
+export function extensaoCanonica(extensao: string): string {
+    return aliasesExtensao[extensao] ?? extensao;
 }
 
 /**
  * Executa análise léxica, sintática e semântica em um documento LSP.
  * Armazena o resultado no cache e retorna diagnósticos LSP para publicação.
+ *
+ * É o único pipeline de diagnósticos: o servidor LSP e a extensão do VSCode o
+ * usam, a extensão por meio de `opcoes.fabricas` para seus avaliadores próprios.
  */
 export async function executarAnalises(
     documento: DocumentoLSPInterface,
-    chaveWorkspace: string
+    chaveWorkspace: string,
+    ambiente?: AmbienteLSPInterface,
+    opcoes: OpcoesAnaliseInterface = {}
 ): Promise<Diagnostic[]> {
     const extensaoArquivo = obterExtensao(documento);
-    const extensoesSuportadas = ['alg', 'birl', 'delegua', 'mapler', 'pitu', 'pitugues', 'por', 'poti', 'potigol', 'visualg'];
 
-    if (!extensoesSuportadas.includes(extensaoArquivo)) {
+    if (!EXTENSOES_SUPORTADAS.includes(extensaoArquivo)) {
         return [];
     }
 
@@ -132,61 +156,22 @@ export async function executarAnalises(
         return obterDiagnosticos(uriDocumento) || [];
     }
 
-    let lexador: LexadorInterface<SimboloInterface> | undefined;
-    let avaliadorSintatico: AvaliadorSintaticoInterface<SimboloInterface, Declaracao> | undefined;
-    let analisadorSemantico: AnalisadorSemanticoInterface | undefined;
+    const extensao = extensaoCanonica(extensaoArquivo);
+    const fabrica = opcoes.fabricas?.[extensao] ?? opcoes.fabricas?.[extensaoArquivo] ?? fabricasPadrao[extensao];
+    if (!fabrica) {
+        return [];
+    }
+
+    const analisadores: AnalisadoresDialetoInterface = await fabrica(documento, ambiente);
+    const { lexador, avaliadorSintatico } = analisadores;
+    let analisadorSemantico = analisadores.analisadorSemantico;
+    const ehArquivoDeTestes = documento.languageId === 'delegua-testes';
+    if (ehArquivoDeTestes) {
+        analisadorSemantico = new AnalisadorSemanticoTestes();
+    }
+
     let declaracoesPreCarregadas: Declaracao[] = [];
     let dependenciasArquivos: string[] = [];
-
-    switch (extensaoArquivo) {
-        case 'birl':
-            lexador = new LexadorBirl();
-            avaliadorSintatico = new AvaliadorSintaticoBirl();
-            analisadorSemantico = new AnalisadorSemanticoBirl();
-            break;
-
-        case 'mapler':
-            lexador = new LexadorMapler();
-            avaliadorSintatico = new AvaliadorSintaticoMapler();
-            analisadorSemantico = new AnalisadorSemanticoMapler();
-            break;
-
-        case 'delegua':
-            lexador = new Lexador();
-            avaliadorSintatico = new AvaliadorSintatico();
-            analisadorSemantico = new AnalisadorSemantico();
-            break;
-
-        case 'pitu':
-        case 'pitugues':
-            lexador = new LexadorPitugues();
-            avaliadorSintatico = new AvaliadorSintaticoPitugues();
-            analisadorSemantico = new AnalisadorSemanticoPitugues();
-            break;
-
-        case 'poti':
-        case 'potigol':
-            lexador = new LexadorPotigol();
-            avaliadorSintatico = new AvaliadorSintaticoPotigol();
-            analisadorSemantico = new AnalisadorSemanticoPotigol();
-            break;
-
-        case 'alg':
-        case 'visualg':
-            lexador = new LexadorVisuAlg();
-            avaliadorSintatico = new AvaliadorSintaticoVisuAlg();
-            analisadorSemantico = new AnalisadorSemanticoVisuAlg();
-            break;
-
-        case 'por':
-            lexador = new LexadorPortugolStudio();
-            avaliadorSintatico = new AvaliadorSintaticoPortugolStudio();
-            analisadorSemantico = new AnalisadorSemanticoPortugolStudio();
-            break;
-
-        default:
-            return [];
-    }
 
     const linhas = textoDocumento.split('\n').map(l => l + '\0');
     const hashArquivo = cyrb53(uriDocumento);
@@ -195,18 +180,20 @@ export async function executarAnalises(
 
     const resultadoAvaliadorSintatico = await avaliadorSintatico.analisar(resultadoLexador, hashArquivo);
 
-    // Armazena definições de tipos para o cache de completude
     if (avaliadorSintatico instanceof AvaliadorSintatico) {
         const tiposDefinidos = (avaliadorSintatico as any).tiposDefinidosEmCodigo ?? {};
         declaracoesPreCarregadas = Object.values(tiposDefinidos) as Declaracao[];
 
-        if (declaracoesPreCarregadas.length > 0) {
-            (analisadorSemantico as any)?.registrarClassesExternas?.(
-                declaracoesPreCarregadas.filter(d => d instanceof Classe)
-            );
+        (analisadorSemantico as any)?.registrarClassesExternas?.([
+            ...criarClassesNativasDelegua(),
+            ...declaracoesPreCarregadas.filter(d => d instanceof Classe),
+        ]);
 
+        if (declaracoesPreCarregadas.length > 0) {
+            // Definições de tipos para completude, documentação e definição.
             definirDefinicoes(
-                `${chaveWorkspace}::normal`,
+                (typeof opcoes.chaveDefinicoes === 'function' ? opcoes.chaveDefinicoes() : opcoes.chaveDefinicoes)
+                    ?? `${chaveWorkspace}::normal`,
                 { ...tiposDefinidos }
             );
 
@@ -214,28 +201,44 @@ export async function executarAnalises(
                 .map((d: any) => d?.caminhoArquivoDefinicao)
                 .filter(Boolean) as string[];
         }
+
+        if (avaliadorSintatico instanceof AvaliadorSintaticoComImportacao) {
+            dependenciasArquivos = [...dependenciasArquivos, ...avaliadorSintatico.obterArquivosLidos().keys()];
+        }
+        dependenciasArquivos = Array.from(new Set(dependenciasArquivos));
     }
 
     let resultadoAnalisadorSemantico: any = { diagnosticos: [] };
 
     try {
-        if (resultadoAvaliadorSintatico?.erros?.length && documento.languageId !== 'delegua-testes') {
+        const errosSintaticos: any[] = resultadoAvaliadorSintatico?.erros ?? [];
+        // Em arquivos de teste, erros sintáticos decorrem de não ser possível
+        // resolver estaticamente `importar { ... } de "testes"`.
+        if (errosSintaticos.length && !ehArquivoDeTestes) {
             listaOcorrencias = listaOcorrencias.concat(
                 formatarDiagnosticosAvaliacaoSintatica(
-                    resultadoAvaliadorSintatico.erros,
-                    documento.linhas
+                    errosSintaticos,
+                    documento.linhas,
+                    hashArquivo
                 )
             );
         }
 
-        // Avoid semantic false-positive cascades after an unrecognized syntax error.
-        if (analisadorSemantico !== undefined && !resultadoAvaliadorSintatico?.erros?.length) {
+        if (analisadorSemantico !== undefined) {
             try {
                 resultadoAnalisadorSemantico = await analisadorSemantico.analisar(resultadoAvaliadorSintatico.declaracoes);
+                let diagnosticosSemanticos: any[] = resultadoAnalisadorSemantico?.diagnosticos ?? [];
+                if (errosSintaticos.length) {
+                    diagnosticosSemanticos = filtrarDiagnosticosSemanticosAposErroSintatico(
+                        diagnosticosSemanticos,
+                        calcularIntervalosComErroSintatico(errosSintaticos, resultadoAvaliadorSintatico.declaracoes)
+                    );
+                }
                 listaOcorrencias = listaOcorrencias.concat(
-                    formatarDiagnosticosAnaliseSemantica(resultadoAnalisadorSemantico.diagnosticos, documento.linhas)
+                    formatarDiagnosticosAnaliseSemantica(diagnosticosSemanticos, documento.linhas, hashArquivo)
                 );
             } catch (erro: any) {
+                resultadoAnalisadorSemantico = { diagnosticos: [] };
                 console.error(`Erro ao executar análise semântica para extensão ${extensaoArquivo}:`, erro);
             }
         }

@@ -6,5 +6,6 @@ export * from './documento-lsp-interface';
 export * from './entrada-diretorio-interface';
 export * from './intervalo-palavra-interface';
 export * from './manipulador-caminhos-interface';
+export * from './opcoes-analise-interface';
 export * from './resultado-analise-interface';
 export * from './sistema-arquivos-interface';

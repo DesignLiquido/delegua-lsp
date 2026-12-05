@@ -1,0 +1,101 @@
+importar { Sondagem, Registro } de "sondagem"
+var processo = importar("processo")
+
+funcao dobro(x: inteiro): inteiro {
+    retorna x * 2
+}
+
+escreva("alvo " + processo.sistemaOperacional() + "-" + processo.arquitetura())
+
+var tamanhoC = Sondagem.tamanho_registro()
+var tamanhoDelegua = Registro.tamanhoEmBytes()
+se tamanhoC == tamanhoDelegua {
+    escreva("layout ok")
+} senao {
+    escreva("layout diferente: C " + texto(tamanhoC) + ", Delegua " + texto(tamanhoDelegua))
+}
+
+var r = Registro()
+r.marca = 7
+r.valor = 3000000000
+r.ativo = verdadeiro
+r.fator = 0.5
+r.nome = "abc"
+r.contagem = 2
+escreva("soma " + texto(Sondagem.somar(r)))
+escreva("retorno " + texto(Sondagem.aplicar(dobro, 21)))
+
+var partes = "a,b,c".dividir(",")
+escreva("texto " + partes.juntar("|"))
+
+var d = {}
+d["um"] = "1"
+d["dois"] = "2"
+var chaves = d.chaves()
+escreva("dicionario " + chaves.juntar(","))
+
+// Soquetes: servidor e cliente no mesmo processo (o sistema completa a conexão TCP
+// antes do aceitar), mais tempo limite de aceitar sem cliente.
+var rede = importar("rede")
+var tempo = importar("tempo")
+var servidor = rede.escutar("127.0.0.1", 0)
+var porta = rede.portaLocal(servidor)
+var semCliente = rede.aceitar(servidor, 100)
+se semCliente == nulo {
+    escreva("rede tempo limite ok")
+}
+var cliente = rede.conectar("127.0.0.1", porta, 2000)
+rede.escrever(cliente, "ping
+extra")
+var conexao = rede.aceitar(servidor, 2000)
+var recebido = rede.lerAte(conexao, "
+", 1024, 2000)
+// O que chegou depois do delimitador fica para a próxima leitura.
+var sobra = rede.ler(conexao, 1024, 2000)
+escreva("rede sobra " + sobra)
+rede.escrever(conexao, "pong:" + recebido)
+rede.fechar(conexao)
+var resposta = rede.lerAte(cliente, "", 1024, 2000)
+escreva("rede " + resposta.aparar())
+rede.fechar(cliente)
+rede.fechar(servidor)
+
+var antes = tempo.monotonicoMilissegundos()
+tempo.dormir(50)
+se tempo.monotonicoMilissegundos() - antes >= 40 {
+    escreva("tempo ok")
+}
+
+tente {
+    falhar("erro proposital")
+} pegue (erro) {
+    escreva("excecao capturada")
+}
+
+// Exceção tipada lançada em chamadas recursivas e tratada pela classe.
+classe ErroAlvo herda Excecao {
+    codigo: inteiro
+    construtor(mensagem: texto, codigo: inteiro) {
+        super.construtor(mensagem)
+        isto.codigo = codigo
+    }
+}
+funcao lancarProfundo(n: inteiro): inteiro {
+    se n == 0 {
+        falhar ErroAlvo("profundo", 42)
+    }
+    retorna lancarProfundo(n - 1)
+}
+tente {
+    lancarProfundo(3)
+} pegue (erro: ErroAlvo) {
+    escreva("excecao tipada " + erro.mensagem + " " + texto(erro.codigo))
+}
+
+// Ordenação com função de comparação.
+var ordenados: inteiro[] = [3, 1, 2]
+ordenados.ordenar(funcao(a, b) {
+    retorna b - a
+})
+escreva("ordenados " + ordenados.juntar(","))
+escreva("fim")

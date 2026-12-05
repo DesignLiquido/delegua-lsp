@@ -1,0 +1,364 @@
+// Dependências com origem: local:// e github:// (sobre um repositório file://).
+importar { Verificador } de "./verificador"
+importar { VersaoRegistro, nomeManifesto } de "../fontes/modelos"
+importar { Trava, PacoteTravado, lerTrava, nomeArquivoTrava } de "../fontes/trava"
+importar { Fonte, FonteMemoria } de "../fontes/resolvedor"
+importar { Origem, ehOrigem, analisarOrigem, normalizarCaminho, ErroOrigem } de "../fontes/origem"
+importar { Instalador, OpcoesInstalacao } de "../fontes/instalador"
+
+var v = Verificador("origem")
+var arquivos = importar("arquivos")
+
+var base = arquivos.juntarCaminhos(arquivos.diretorioAtual(), "tmp-origem-teste")
+arquivos.remover(base)
+arquivos.criarDiretorio(base)
+
+funcao gitTeste(argumentos: texto[], diretorio: texto): texto {
+    var processo = importar("processo")
+    var completos: texto[] = ["-c", "user.name=teste", "-c", "user.email=teste@exemplo", "-c", "init.defaultBranch=principal", "-c", "core.autocrlf=false"]
+    para cada argumento em argumentos {
+        completos.adicionar(argumento)
+    }
+    var saida: texto = processo.executarCapturando("git", completos, diretorio)
+    retorna saida.aparar()
+}
+
+funcao caminhoTeste(relativo: texto): texto {
+    var arquivos = importar("arquivos")
+    var raiz: texto = arquivos.juntarCaminhos(arquivos.diretorioAtual(), "tmp-origem-teste")
+    var caminho: texto = arquivos.juntarCaminhos(raiz, relativo)
+    retorna caminho
+}
+
+funcao escreverTeste(relativo: texto, conteudo: texto) {
+    var arquivos = importar("arquivos")
+    var caminho: texto = caminhoTeste(relativo)
+    arquivos.criarDiretorio(arquivos.diretorioPai(caminho))
+    arquivos.escreverTexto(caminho, conteudo)
+}
+
+funcao lerTeste(relativo: texto): texto {
+    var arquivos = importar("arquivos")
+    var caminho: texto = caminhoTeste(relativo)
+    se nao arquivos.existe(caminho) {
+        retorna "(ausente)"
+    }
+    var conteudo: texto = arquivos.lerTexto(caminho)
+    retorna conteudo
+}
+
+funcao existeTeste(relativo: texto): lógico {
+    var arquivos = importar("arquivos")
+    retorna arquivos.existe(caminhoTeste(relativo))
+}
+
+funcao manifestoTeste(nome: texto, versao: texto, dependencias: texto): texto {
+    retorna "{\n  // pacote de teste\n  \"nome\": \"" + nome + "\", \"versao\": \"" + versao + "\", \"realizacoes\": [\"llvm\"], \"pontoDeEntrada\": \"" + nome + ".delegua\",\n  \"dependencias\": {" + dependencias + "}\n}"
+}
+
+funcao novoInstalador(projeto: texto, fonte: Fonte): Instalador {
+    var opcoes = OpcoesInstalacao()
+    opcoes.diretorio = caminhoTeste(projeto)
+    var instalador = Instalador(fonte, opcoes)
+    instalador.imprimir = falso
+    instalador.git.silencioso = verdadeiro
+    var raiz: texto = caminhoTeste("github")
+    raiz = raiz.substituir("\\", "/")
+    se raiz.comecaCom("/") {
+        instalador.origens.urlGithub = "file://" + raiz + "/"
+    } senao {
+        instalador.origens.urlGithub = "file:///" + raiz + "/"
+    }
+    retorna instalador
+}
+
+funcao erroAoInstalar(instalador: Instalador, especificacao: texto): texto {
+    tente {
+        se especificacao == "" {
+            instalador.instalarDependencias()
+        } senao {
+            instalador.instalarPacote(especificacao)
+        }
+    } pegue (erro: Excecao) {
+        retorna erro.mensagem
+    }
+    retorna ""
+}
+
+funcao travaDe(projeto: texto): Trava {
+    retorna lerTrava(caminhoTeste(projeto + "/" + nomeArquivoTrava()))
+}
+
+funcao analisarOuErro(valor: texto, baseLocal: texto): texto {
+    tente {
+        var origem: Origem = analisarOrigem(valor, baseLocal)
+        retorna origem.canonica
+    } pegue (erro: ErroOrigem) {
+        retorna "erro"
+    }
+    retorna ""
+}
+
+// Reconhecimento
+var origens: texto[] = ["local://a", "github://a/b", " github://a/b "]
+para cada valor em origens {
+    v.verificar(ehOrigem(valor), "é origem: " + valor)
+}
+var restricoes: texto[] = ["", "*", "^1.0.0", "https://github.com/a/b", "github:a/b"]
+para cada valor em restricoes {
+    v.verificar(nao ehOrigem(valor), "não é origem: " + valor)
+}
+
+// Análise: valor, base, resultado
+var analises: texto[] = [
+    "github://DesignLiquido/liquido-delegua", "", "github://DesignLiquido/liquido-delegua",
+    "github://a/b.git", "", "github://a/b",
+    "github://a/b/", "", "github://a/b",
+    "github://a/b#v1.0.0", "x", "github://a/b#v1.0.0",
+    "github://a/b#tarefa/nova", "", "github://a/b#tarefa/nova",
+    "github://a", "", "erro",
+    "github://a/b/c", "", "erro",
+    "github://../b", "", "erro",
+    "github://a/..", "", "erro",
+    "github://-a/b", "", "erro",
+    "github://a/b?x", "", "erro",
+    "github://a/b#", "", "erro",
+    "github://a/b#--upload-pack=x", "", "erro",
+    "github://a/b#x:y", "", "erro",
+    "github://a/b#+x", "", "erro",
+    "local://", "", "erro",
+    "local://um/diretorio/qualquer", "", "local://um/diretorio/qualquer",
+    "local://./um//x/../dois/", "", "local://um/dois",
+    "local://..\\irmao", "", "local://../irmao",
+    "local://../outro", "../irmao", "local://../outro",
+    "local://../../outro", "../irmao", "local://../../outro",
+    "local:///abs/x", "../irmao", "local:///abs/x",
+    "local://C:/x/../y", "../irmao", "local://C:/y",
+    "local:///C:/x", "", "local://C:/x",
+    "local://.", "", "local://."
+]
+para (var i = 0; i < analises.tamanho(); i = i + 3) {
+    var valor: texto = analises[i]
+    var baseLocal: texto = analises[i + 1]
+    var esperado: texto = analises[i + 2]
+    v.igual(analisarOuErro(valor, baseLocal), esperado, "analisarOrigem(\"" + valor + "\", \"" + baseLocal + "\")")
+}
+
+// Pacote local, com dependência local dele (relativa a ele), .gitignore e conteúdo exato.
+escreverTeste("libs/a/pacoteca.jsonc", manifestoTeste("a", "1.2.0", "\"b\": \"local://../b\""))
+escreverTeste("libs/a/a.delegua", "linha 1\r\nlinha 2\n")
+escreverTeste("libs/a/.gitattributes", "* text=auto eol=lf\n")
+escreverTeste("libs/a/.gitignore", "*.exe\n")
+escreverTeste("libs/a/a.exe", "x")
+escreverTeste("libs/a/pacotes/llvm/z/z.delegua", "x")
+escreverTeste("libs/a/node_modules/z.js", "x")
+escreverTeste("libs/b/pacoteca.jsonc", manifestoTeste("b", "0.1.0", ""))
+escreverTeste("libs/b/b.delegua", "b")
+// `a` é também um repositório git: o conteúdo copiado é o do diretório, e não o do commit.
+gitTeste(["init", "--quiet"], caminhoTeste("libs/a"))
+escreverTeste("app/pacoteca.jsonc", "{\"nome\": \"app\", \"dependencias\": {\"a\": \"local://../libs/a\"}}")
+
+var vazia = FonteMemoria()
+var local1 = novoInstalador("app", vazia)
+v.igual(erroAoInstalar(local1, ""), "", "instalar pacote local")
+v.igual(lerTeste("app/pacotes/llvm/a/a.delegua"), "linha 1\r\nlinha 2\n", "conteúdo copiado sem conversão")
+v.igual(lerTeste("app/pacotes/llvm/b/b.delegua"), "b", "dependência local relativa ao pacote local")
+v.verificar(nao existeTeste("app/pacotes/llvm/a/a.exe"), "arquivos do .gitignore não são copiados")
+v.verificar(nao existeTeste("app/pacotes/llvm/a/pacotes"), "pacotes/ não é copiado")
+v.verificar(nao existeTeste("app/pacotes/llvm/a/node_modules"), "node_modules/ não é copiado")
+v.verificar(existeTeste("libs/a/.git/HEAD") e existeTeste("libs/a/a.exe"), "origem intacta")
+v.verificar(nao local1.textoSaida.inclui("aviso"), "pacote local não gera aviso")
+var entradas: texto[] = arquivos.listarDiretorio(caminhoTeste("app/pacotes/llvm"))
+v.igual(entradas.juntar(","), "a,b", "diretórios temporários removidos")
+var travaLocal = travaDe("app")
+var aTravado: PacoteTravado = travaLocal.obter("a")
+v.igual(aTravado.origem + " " + aTravado.versao + " " + aTravado.hashCommit, "local://../libs/a 1.2.0 ", "trava do pacote local")
+var bTravado: PacoteTravado = travaLocal.obter("b")
+v.igual(bTravado.origem, "local://../libs/b", "origem da dependência local relativa à raiz")
+
+// Reinstalação, alteração na origem, alteração no destino.
+var local2 = novoInstalador("app", vazia)
+local2.opcoes.congelado = verdadeiro
+v.igual(erroAoInstalar(local2, ""), "", "--congelado com pacote local")
+v.contem(local2.textoSaida, "a@1.2.0 (llvm) já instalado", "cópia igual não é refeita")
+var entradasRefeitas: texto[] = arquivos.listarDiretorio(caminhoTeste("app/pacotes/llvm"))
+v.igual(entradasRefeitas.juntar(","), "a,b", "diretórios temporários removidos quando já está instalado")
+escreverTeste("libs/a/a.delegua", "novo")
+v.igual(erroAoInstalar(novoInstalador("app", vazia), ""), "", "reinstalar após alterar a origem")
+v.igual(lerTeste("app/pacotes/llvm/a/a.delegua"), "novo", "cópia atualizada")
+escreverTeste("app/pacotes/llvm/a/a.delegua", "editado")
+v.contem(erroAoInstalar(novoInstalador("app", vazia), ""), "alterações locais", "alterações no destino são preservadas")
+v.igual(lerTeste("app/pacotes/llvm/a/a.delegua"), "editado", "destino editado preservado")
+
+// O projeto fica dentro do pacote (exemplo dentro da biblioteca).
+escreverTeste("mono/pacoteca.jsonc", manifestoTeste("mono", "1.0.0", ""))
+escreverTeste("mono/exemplo/pacoteca.jsonc", "{\"nome\": \"exemplo\", \"dependencias\": {\"mono\": \"local://..\"}}")
+v.igual(erroAoInstalar(novoInstalador("mono/exemplo", vazia), ""), "", "projeto dentro do pacote local")
+v.verificar(existeTeste("mono/exemplo/pacotes/llvm/mono/exemplo/pacoteca.jsonc"), "pacote que contém o projeto é copiado")
+v.verificar(nao existeTeste("mono/exemplo/pacotes/llvm/mono/exemplo/pacotes"), "pacotes instalados no projeto não são copiados")
+var mono2 = novoInstalador("mono/exemplo", vazia)
+v.igual(erroAoInstalar(mono2, ""), "", "reinstalar projeto dentro do pacote")
+
+// Erros locais
+escreverTeste("ruim/pacoteca.jsonc", "{\"nome\": \"ruim\"}")
+escreverTeste("libs/sem-manifesto/x.txt", "x")
+escreverTeste("libs/invalida/pacoteca.jsonc", manifestoTeste("invalida", "abc", ""))
+escreverTeste("libs/sem-realizacoes/pacoteca.jsonc", "{\"nome\": \"sem-realizacoes\", \"versao\": \"1.0.0\"}")
+v.contem(erroAoInstalar(novoInstalador("ruim", vazia), "x@local://../nada"), "não existe", "diretório inexistente")
+v.contem(erroAoInstalar(novoInstalador("ruim", vazia), "x@local://../libs/sem-manifesto"), "pacoteca.jsonc não encontrado", "diretório sem manifesto")
+v.contem(erroAoInstalar(novoInstalador("ruim", vazia), "x@local://../libs/b"), "declara o nome 'b'", "nome diferente")
+v.contem(erroAoInstalar(novoInstalador("ruim", vazia), "invalida@local://../libs/invalida"), "versão válida", "versão inválida")
+v.contem(erroAoInstalar(novoInstalador("ruim", vazia), "sem-realizacoes@local://../libs/sem-realizacoes"), "não declara realizacoes", "sem realizações")
+v.contem(erroAoInstalar(novoInstalador("ruim", vazia), "../x@local://../libs/b"), "nome de pacote inválido", "nome que escapa de pacotes/")
+
+// GitHub
+escreverTeste("github/Dono/repo/pacoteca.jsonc", manifestoTeste("gh", "1.0.0", ""))
+escreverTeste("github/Dono/repo/gh.delegua", "um")
+var repo = caminhoTeste("github/Dono/repo")
+gitTeste(["init", "--quiet"], repo)
+gitTeste(["add", "."], repo)
+gitTeste(["commit", "--quiet", "-m", "um"], repo)
+gitTeste(["tag", "-a", "v1.0.0", "-m", "v1"], repo)
+var primeiro = gitTeste(["rev-parse", "HEAD"], repo)
+escreverTeste("proj/pacoteca.jsonc", "{\"nome\": \"proj\", \"dependencias\": {\"gh\": \"github://Dono/repo\"}}")
+var gh1 = novoInstalador("proj", vazia)
+v.igual(erroAoInstalar(gh1, ""), "", "instalar do github")
+v.igual(lerTeste("proj/pacotes/llvm/gh/gh.delegua"), "um", "conteúdo do github")
+v.verificar(existeTeste("proj/pacotes/llvm/gh/.git/shallow"), "baixa só o commit")
+v.contem(gh1.textoSaida, "aviso: gh@1.0.0 vem de github://Dono/repo", "aviso de pacote não verificado")
+var travaGh = travaDe("proj")
+var ghTravado: PacoteTravado = travaGh.obter("gh")
+v.igual(ghTravado.hashCommit + " " + ghTravado.origem, primeiro + " github://Dono/repo", "commit fixado na trava")
+
+// O ramo avança: a trava mantém o commit, mesmo numa instalação limpa.
+escreverTeste("github/Dono/repo/pacoteca.jsonc", manifestoTeste("gh", "2.0.0", ""))
+escreverTeste("github/Dono/repo/gh.delegua", "dois")
+gitTeste(["add", "."], repo)
+gitTeste(["commit", "--quiet", "-m", "dois"], repo)
+var segundo = gitTeste(["rev-parse", "HEAD"], repo)
+arquivos.remover(caminhoTeste("proj/pacotes"))
+var gh2 = novoInstalador("proj", vazia)
+gh2.opcoes.congelado = verdadeiro
+v.igual(erroAoInstalar(gh2, ""), "", "--congelado com ramo que avançou")
+v.igual(lerTeste("proj/pacotes/llvm/gh/gh.delegua"), "um", "commit da trava instalado")
+
+// atualizar traz o commit novo do ramo; os repositórios temporários são apagados.
+var ghAtualizar = novoInstalador("proj", vazia)
+ghAtualizar.atualizar("")
+v.contem(ghAtualizar.textoSaida, "gh: 1.0.0 (", "mudança de commit relatada")
+v.igual(lerTeste("proj/pacotes/llvm/gh/gh.delegua"), "dois", "commit novo instalado")
+v.verificar(ghAtualizar.git.temporarios.tamanho() == 0, "temporários esquecidos")
+var remotoGh = ghAtualizar.git.lerArquivoRemoto(ghAtualizar.origens.urlGithub + "Dono/repo", "", "pacoteca.jsonc")
+var temporariosGh: texto[] = ghAtualizar.git.temporarios
+v.verificar(temporariosGh.tamanho() == 1, "repositório temporário registrado")
+var temporarioGh: texto = temporariosGh[0]
+v.verificar(arquivos.existe(temporarioGh), "repositório temporário existe até a limpeza")
+ghAtualizar.git.limparTemporarios()
+v.verificar(nao arquivos.existe(temporarioGh), "repositório temporário apagado")
+v.igual(remotoGh.hashCommit, segundo, "commit lido")
+v.igual(gitTeste(["remote", "get-url", "origin"], caminhoTeste("proj/pacotes/llvm/gh")), ghAtualizar.origens.urlGithub + "Dono/repo", "o clone aponta para a origem, e não para o temporário")
+
+// Outra referência: a trava não vale mais.
+escreverTeste("proj/pacoteca.jsonc", "{\"nome\": \"proj\", \"dependencias\": {\"gh\": \"github://Dono/repo#principal\"}}")
+var gh3 = novoInstalador("proj", vazia)
+v.igual(erroAoInstalar(gh3, ""), "", "instalar um ramo")
+v.igual(lerTeste("proj/pacotes/llvm/gh/gh.delegua"), "dois", "ponta do ramo")
+var refs: texto[] = ["v1.0.0", primeiro]
+para cada referencia em refs {
+    escreverTeste("proj/pacoteca.jsonc", "{\"nome\": \"proj\", \"dependencias\": {\"gh\": \"github://Dono/repo#" + referencia + "\"}}")
+    var ghRef = novoInstalador("proj", vazia)
+    v.igual(erroAoInstalar(ghRef, ""), "", "instalar " + referencia)
+    v.igual(lerTeste("proj/pacotes/llvm/gh/gh.delegua"), "um", "conteúdo de " + referencia)
+}
+v.contem(erroAoInstalar(novoInstalador("proj", vazia), "gh@github://Dono/repo#nada"), "referência 'nada'", "referência inexistente")
+v.contem(erroAoInstalar(novoInstalador("proj", vazia), "gh@github://Dono/nada"), "erro ao obter", "repositório inexistente")
+
+// Dependência tirada do manifesto: o pacote é apagado, se não tem alterações.
+escreverTeste("limpa/pacoteca.jsonc", "{\"nome\": \"limpa\", \"dependencias\": {\"gh\": \"github://Dono/repo\", \"a\": \"local://../libs/a\"}}")
+v.igual(erroAoInstalar(novoInstalador("limpa", vazia), ""), "", "instalar para limpar")
+escreverTeste("limpa/pacotes/llvm/manual/x.txt", "x")
+escreverTeste("limpa/pacotes/llvm/a/a.delegua", "editado")
+escreverTeste("limpa/pacoteca.jsonc", "{\"nome\": \"limpa\", \"dependencias\": {\"b\": \"local://../libs/b\"}}")
+var limpa = novoInstalador("limpa", vazia)
+v.igual(erroAoInstalar(limpa, ""), "", "instalar sem as dependências")
+v.verificar(nao existeTeste("limpa/pacotes/llvm/gh"), "pacote desnecessário apagado")
+v.igual(lerTeste("limpa/pacotes/llvm/a/a.delegua"), "editado", "pacote com alterações mantido")
+v.contem(limpa.textoSaida, "foi mantido", "aviso do pacote mantido")
+v.verificar(existeTeste("limpa/pacotes/llvm/b/b.delegua"), "dependência que continua necessária mantida")
+v.verificar(existeTeste("limpa/pacotes/llvm/manual/x.txt"), "diretório que não veio da trava é mantido")
+
+// Sem manifesto, um é criado e declara a própria origem.
+arquivos.criarDiretorio(caminhoTeste("solto"))
+var solto = novoInstalador("solto", vazia)
+v.igual(erroAoInstalar(solto, "gh@github://Dono/repo"), "", "instalar sem manifesto")
+v.contem(solto.textoSaida, "\"gh\": \"github://Dono/repo\"", "sugestão com a origem")
+
+// Troca do github para o registro com a mesma versão: não é adulteração.
+var doRegistro = VersaoRegistro("1.0.0")
+doRegistro.tagGitHub = "v1.0.0"
+doRegistro.hashCommit = "hash-registro"
+doRegistro.realizacoes.adicionar("llvm")
+doRegistro.nivelVerificacao = "verificado"
+var fonteGh = FonteMemoria()
+fonteGh.adicionarVersao("gh", doRegistro)
+escreverTeste("proj/pacoteca.jsonc", "{\"nome\": \"proj\", \"dependencias\": {\"gh\": \"^1.0.0\"}}")
+var troca = novoInstalador("proj", fonteGh)
+troca.simulado = verdadeiro
+v.igual(erroAoInstalar(troca, ""), "", "trocar do github para o registro")
+
+// A origem declarada na raiz atende às restrições de outros pacotes, se a versão servir.
+var usaGh = VersaoRegistro("1.0.0")
+usaGh.tagGitHub = "v1.0.0"
+usaGh.hashCommit = "hash-usa"
+usaGh.realizacoes.adicionar("llvm")
+usaGh.dependencias["gh"] = "^1.0.0"
+var fonteUsa = FonteMemoria()
+fonteUsa.adicionarVersao("usa", usaGh)
+escreverTeste("misto/pacoteca.jsonc", "{\"nome\": \"misto\", \"dependencias\": {\"usa\": \"*\", \"gh\": \"github://Dono/repo#v1.0.0\"}}")
+var misto = novoInstalador("misto", fonteUsa)
+misto.simulado = verdadeiro
+v.igual(erroAoInstalar(misto, ""), "", "origem atende à restrição transitiva")
+v.contem(erroAoInstalar(misto, "gh@github://Dono/repo"), "conflito de versões para 'gh'", "versão da origem que não atende")
+
+// Origens diferentes para o mesmo pacote: a do projeto prevalece; sem ela, é conflito.
+escreverTeste("github/Dono/agrega/pacoteca.jsonc", manifestoTeste("agrega", "1.0.0", "\"gh\": \"github://Dono/repo\""))
+var agrega = caminhoTeste("github/Dono/agrega")
+gitTeste(["init", "--quiet"], agrega)
+gitTeste(["add", "."], agrega)
+gitTeste(["commit", "--quiet", "-m", "um"], agrega)
+escreverTeste("so-agrega/pacoteca.jsonc", "{\"nome\": \"so-agrega\", \"dependencias\": {\"agrega\": \"github://Dono/agrega\"}}")
+v.igual(erroAoInstalar(novoInstalador("so-agrega", vazia), ""), "", "origem declarada por outro pacote")
+v.igual(lerTeste("so-agrega/pacotes/llvm/gh/gh.delegua"), "dois", "dependência com origem de um pacote do github")
+escreverTeste("libs/gh/pacoteca.jsonc", manifestoTeste("gh", "9.0.0", ""))
+escreverTeste("libs/gh/gh.delegua", "local")
+escreverTeste("so-agrega/pacoteca.jsonc", "{\"nome\": \"so-agrega\", \"dependencias\": {\"agrega\": \"github://Dono/agrega\", \"gh\": \"local://../libs/gh\"}}")
+v.igual(erroAoInstalar(novoInstalador("so-agrega", vazia), ""), "", "origem do projeto prevalece")
+v.igual(lerTeste("so-agrega/pacotes/llvm/gh/gh.delegua"), "local", "instalado da origem do projeto")
+escreverTeste("libs/outro/pacoteca.jsonc", manifestoTeste("outro", "1.0.0", "\"gh\": \"local://../gh\""))
+escreverTeste("divergente/pacoteca.jsonc", "{\"nome\": \"divergente\", \"dependencias\": {\"agrega\": \"github://Dono/agrega\", \"outro\": \"local://../libs/outro\"}}")
+v.contem(erroAoInstalar(novoInstalador("divergente", vazia), ""), "conflito de versões para 'gh'", "origens diferentes sem a do projeto")
+
+// Um pacote que não é local não pode apontar para o sistema de arquivos do usuário.
+var malicioso = VersaoRegistro("1.0.0")
+malicioso.tagGitHub = "v1.0.0"
+malicioso.hashCommit = "hash-mal"
+malicioso.realizacoes.adicionar("llvm")
+malicioso.dependencias["b"] = "local://../libs/b"
+var fonteMal = FonteMemoria()
+fonteMal.adicionarVersao("mal", malicioso)
+escreverTeste("vitima/pacoteca.jsonc", "{\"nome\": \"vitima\", \"dependencias\": {\"mal\": \"*\"}}")
+v.contem(erroAoInstalar(novoInstalador("vitima", fonteMal), ""), "só o projeto e pacotes locais", "local:// em pacote do registro")
+
+// npm a partir da origem
+var opcoesNpm = OpcoesInstalacao()
+var npm = Instalador(vazia, opcoesNpm)
+var npmGh = PacoteTravado("1.0.0", "abc")
+npmGh.origem = "github://a/b"
+npmGh.urlRepositorio = "https://github.com/a/b"
+npmGh.pacoteNpm = "@x/y"
+v.igual(npm.especificacaoNpmDe(npmGh), "git+https://github.com/a/b.git#abc", "npm do github")
+npmGh.origem = ""
+v.igual(npm.especificacaoNpmDe(npmGh), "@x/y@1.0.0", "npm do registro")
+
+arquivos.remover(base)
+v.finalizar()

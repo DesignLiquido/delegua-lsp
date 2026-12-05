@@ -1,0 +1,165 @@
+// Comandos dos pacotes instalados. O interpretador dos testes é o Node.js: os programas
+// ".delegua" instalados aqui são JavaScript, e registram os argumentos que recebem.
+importar { Verificador } de "./verificador"
+importar { Cli } de "../fontes/cli"
+importar { ehProgramaValido, encontrarProjeto, listarExecutaveis, encontrarExecutavel, Executavel, ErroExecutavel } de "../fontes/executaveis"
+
+var v = Verificador("executaveis")
+var arquivos = importar("arquivos")
+var processo = importar("processo")
+
+var base = arquivos.juntarCaminhos(arquivos.diretorioAtual(), "tmp-executaveis-teste")
+arquivos.remover(base)
+arquivos.criarDiretorio(base)
+
+funcao caminhoTeste(relativo: texto): texto {
+    var arquivos = importar("arquivos")
+    var raiz: texto = arquivos.juntarCaminhos(arquivos.diretorioAtual(), "tmp-executaveis-teste")
+    var caminho: texto = arquivos.juntarCaminhos(raiz, relativo)
+    retorna caminho
+}
+
+funcao escreverTeste(relativo: texto, conteudo: texto) {
+    var arquivos = importar("arquivos")
+    var caminho: texto = caminhoTeste(relativo)
+    arquivos.criarDiretorio(arquivos.diretorioPai(caminho))
+    arquivos.escreverTexto(caminho, conteudo)
+}
+
+funcao lerTeste(relativo: texto): texto {
+    var arquivos = importar("arquivos")
+    var caminho: texto = caminhoTeste(relativo)
+    se nao arquivos.existe(caminho) {
+        retorna "(ausente)"
+    }
+    var conteudo: texto = arquivos.lerTexto(caminho)
+    retorna conteudo
+}
+
+funcao pacoteTeste(relativo: texto, nome: texto, executaveis: texto) {
+    escreverTeste(relativo + "/pacoteca.jsonc", "{\n  // pacote de teste\n  \"nome\": \"" + nome + "\", \"versao\": \"1.0.0\", \"realizacoes\": [\"node\", \"llvm\"],\n  \"executaveis\": {" + executaveis + "}\n}")
+    escreverTeste(relativo + "/prog.delegua", "require('fs').writeFileSync(require('path').join(__dirname, 'saida.txt'), process.argv.slice(2).join('|'));\nprocess.exit(process.argv.includes('falhe') ? 7 : 0);\n")
+}
+
+funcao novaCli(projeto: texto): Cli {
+    var cli = Cli("http://127.0.0.1:1", caminhoTeste(projeto), caminhoTeste("pessoal"))
+    cli.imprimir = falso
+    cli.gitSilencioso = verdadeiro
+    retorna cli
+}
+
+funcao erroAoEncontrar(executaveis: Executavel[], comando: texto): texto {
+    tente {
+        var executavel: Executavel = encontrarExecutavel(executaveis, comando)
+        retorna executavel.pacote
+    } pegue (erro: ErroExecutavel) {
+        retorna erro.mensagem
+    }
+    retorna ""
+}
+
+// Programas
+var validos: texto[] = ["a.delegua", "fontes/ilc.delegua", "./a/../b.delegua"]
+para cada programa em validos {
+    v.verificar(ehProgramaValido(programa), "programa válido: " + programa)
+}
+var invalidos: texto[] = ["", "a.js", "bin/x", "../a.delegua", "a/../../b.delegua", "/a.delegua", "C:/a.delegua", "..\\a.delegua"]
+para cada programa em invalidos {
+    v.verificar(nao ehProgramaValido(programa), "programa inválido: " + programa)
+}
+
+// Instalação: os atalhos são gravados, e o comando roda.
+pacoteTeste("libs/ferramenta", "ferramenta", "\"ferramenta\": \"prog.delegua\", \"outro\": \"prog.delegua\", \"fora\": \"../x.delegua\", \"a b\": \"prog.delegua\", \"ativar\": \"prog.delegua\"")
+escreverTeste("app/pacoteca.jsonc", "{\"nome\": \"app\", \"dependencias\": {\"ferramenta\": \"local://../libs/ferramenta\"}}")
+var cli = novaCli("app")
+v.verificar(cli.executar(["instalar"]) == 0, "instalar: " + cli.textoErros)
+v.contem(lerTeste("app/pacotes/.bin/ferramenta"), "pacote executar --diretorio", "atalho para o sh")
+v.contem(lerTeste("app/pacotes/.bin/ferramenta.cmd"), "ferramenta -- %*", "atalho para o cmd.exe")
+v.verificar(nao arquivos.existe(caminhoTeste("app/pacotes/.bin/fora")), "programa fora do pacote não vira atalho")
+v.verificar(nao arquivos.existe(caminhoTeste("app/pacotes/.bin/a b")), "nome de comando inválido não vira atalho")
+
+// Scripts de ativação do ambiente.
+v.contem(lerTeste("app/pacotes/.bin/ativar"), "desativar()", "ativar para o sh")
+v.contem(lerTeste("app/pacotes/.bin/ativar"), "(app) ", "prompt com o nome do projeto")
+v.verificar(nao lerTeste("app/pacotes/.bin/ativar").inclui("pacote executar --diretorio"), "comando 'ativar' de pacote não substitui o script")
+v.contem(lerTeste("app/pacotes/.bin/ativar.ps1"), "function global:desativar", "ativar para o PowerShell")
+v.contem(lerTeste("app/pacotes/.bin/ativar.bat"), "_PACOTE_PATH_ANTIGO", "ativar para o cmd.exe")
+v.contem(lerTeste("app/pacotes/.bin/desativar.bat"), "PACOTE_AMBIENTE=", "desativar para o cmd.exe")
+v.verificar(nao arquivos.existe(caminhoTeste("app/pacotes/.bin/ativar.cmd")), "comando reservado não vira atalho")
+
+// O ambiente ativado põe os atalhos no PATH, e desativar o desfaz.
+var bin: texto = caminhoTeste("app/pacotes/.bin")
+var roteiroSh = "cd \"$1\" && . ./ativar && echo \"ativo:$PACOTE_AMBIENTE\" && command -v ferramenta && . ./ativar && desativar && echo \"depois:$PACOTE_AMBIENTE\" && (command -v ferramenta || echo sem-ferramenta) && (command -v desativar || echo sem-desativar)"
+var saidaSh: texto = processo.executarCapturando("sh", ["-c", roteiroSh, "sh", bin], "")
+v.contem(saidaSh, "ativo:", "sh: ambiente ativo")
+v.contem(saidaSh, "app", "sh: PACOTE_AMBIENTE")
+v.contem(saidaSh, "/pacotes/.bin/ferramenta", "sh: atalho no PATH")
+v.contem(saidaSh, "depois:\n", "sh: PACOTE_AMBIENTE desfeito")
+v.contem(saidaSh, "sem-ferramenta", "sh: PATH restaurado, mesmo depois de ativar duas vezes")
+v.contem(saidaSh, "sem-desativar", "sh: desativar removido")
+se processo.sistemaOperacional() == "windows" {
+    var ps1: texto = arquivos.juntarCaminhos(bin, "ativar.ps1")
+    var roteiroPs = "& { . '" + ps1 + "'; . '" + ps1 + "'; 'ativo:' + $env:PACOTE_AMBIENTE; (Get-Command ferramenta).Source; desativar; 'depois:' + $env:PACOTE_AMBIENTE; if (-not (Get-Command ferramenta -ErrorAction SilentlyContinue)) { 'sem-ferramenta' } }"
+    var saidaPs: texto = processo.executarCapturando("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", roteiroPs], "")
+    v.contem(saidaPs, "ativo:", "PowerShell: ambiente ativo")
+    v.contem(saidaPs, "ferramenta.cmd", "PowerShell: atalho no PATH")
+    v.contem(saidaPs, "sem-ferramenta", "PowerShell: PATH restaurado")
+    // Num arquivo: as aspas dos argumentos não chegam intactas ao cmd.exe.
+    escreverTeste("roteiro.bat", "@echo off\r\ncall \"" + arquivos.juntarCaminhos(bin, "ativar.bat") + "\"\r\nwhere ferramenta\r\ncall desativar\r\nwhere ferramenta 2>nul || echo sem-ferramenta\r\n")
+    var saidaCmd: texto = processo.executarCapturando("cmd", ["/d", "/c", caminhoTeste("roteiro.bat")], "")
+    v.contem(saidaCmd, "ferramenta.cmd", "cmd.exe: atalho no PATH")
+    v.contem(saidaCmd, "sem-ferramenta", "cmd.exe: PATH restaurado")
+}
+
+processo.definirVariavelAmbiente("PACOTE_INTERPRETADOR", "node")
+v.verificar(cli.executar(["executar", "ferramenta", "um", "--help", "-x", "--a=b c", "--", "fim"]) == 0, "executar: " + cli.textoErros)
+v.igual(lerTeste("app/pacotes/node/ferramenta/saida.txt"), "--|um|--help|-x|--a=b c|--|fim", "argumentos repassados sem interpretação")
+v.verificar(cli.executar(["executar", "outro", "--", "x"]) == 0, "segundo comando do pacote")
+v.igual(lerTeste("app/pacotes/node/ferramenta/saida.txt"), "--|x", "o -- depois do comando é opcional")
+v.verificar(cli.executar(["executar", "ferramenta", "falhe"]) == 7, "código de saída do comando")
+v.verificar(cli.executar(["executar", "ferramenta"]) == 0, "código de saída volta a 0")
+v.verificar(nao arquivos.existe(caminhoTeste("app/pacotes/llvm/ferramenta/saida.txt")), "usa a realização do interpretador")
+
+// --diretorio, projeto encontrado a partir de um subdiretório, lista e erros.
+var cliFora = novaCli("")
+v.verificar(cliFora.executar(["executar", "--diretorio", caminhoTeste("app"), "ferramenta", "fora"]) == 0, "executar com --diretorio: " + cliFora.textoErros)
+v.igual(lerTeste("app/pacotes/node/ferramenta/saida.txt"), "--|fora", "argumentos com --diretorio")
+escreverTeste("app/a/b/x.txt", "x")
+v.igual(encontrarProjeto(caminhoTeste("app/a/b")), encontrarProjeto(caminhoTeste("app")), "projeto a partir de um subdiretório")
+var cliLista = novaCli("app")
+v.verificar(cliLista.executar(["executar"]) == 0, "executar sem comando lista")
+v.contem(cliLista.textoSaida, "ferramenta", "comando listado")
+v.contem(cliLista.textoSaida, "outro", "segundo comando listado")
+v.verificar(cliLista.executar(["executar", "nada"]) == 1, "comando inexistente falha")
+v.contem(cliLista.textoErros, "nenhum pacote instalado oferece o comando 'nada'", "mensagem de comando inexistente")
+v.verificar(cliLista.executar(["executar", "--help"]) == 0, "ajuda do executar")
+v.contem(cliLista.textoSaida, "PACOTE_INTERPRETADOR", "texto da ajuda")
+processo.definirVariavelAmbiente("PACOTE_INTERPRETADOR", "interpretador-que-nao-existe")
+v.verificar(cliLista.executar(["executar", "ferramenta"]) != 0, "interpretador inexistente falha")
+
+// Atalhos de comandos que não existem mais são apagados; os do usuário, não.
+escreverTeste("app/pacotes/.bin/meu", "echo oi")
+escreverTeste("app/pacoteca.jsonc", "{\"nome\": \"app\", \"dependencias\": {\"ferramenta\": \"local://../libs/ferramenta\"}}")
+pacoteTeste("libs/ferramenta", "ferramenta", "\"outro\": \"prog.delegua\"")
+arquivos.remover(caminhoTeste("app/pacotes/node/ferramenta/saida.txt"))
+var cliAtalhos = novaCli("app")
+v.verificar(cliAtalhos.executar(["instalar"]) == 0, "reinstalar: " + cliAtalhos.textoErros)
+v.verificar(nao arquivos.existe(caminhoTeste("app/pacotes/.bin/ferramenta")) e nao arquivos.existe(caminhoTeste("app/pacotes/.bin/ferramenta.cmd")), "atalho antigo apagado")
+v.verificar(arquivos.existe(caminhoTeste("app/pacotes/.bin/outro")), "atalho atual mantido")
+v.verificar(arquivos.existe(caminhoTeste("app/pacotes/.bin/meu")), "arquivo do usuário mantido")
+v.verificar(arquivos.existe(caminhoTeste("app/pacotes/.bin/ativar")) e arquivos.existe(caminhoTeste("app/pacotes/.bin/desativar.bat")), "scripts de ativação mantidos")
+
+// O mesmo comando em dois pacotes.
+pacoteTeste("dois/pacotes/node/a", "a", "\"c\": \"prog.delegua\", \"a\": \"prog.delegua\"")
+pacoteTeste("dois/pacotes/node/b", "b", "\"c\": \"prog.delegua\", \"a\": \"prog.delegua\"")
+pacoteTeste("dois/pacotes/llvm/a", "a", "\"c\": \"prog.delegua\"")
+escreverTeste("dois/pacotes/node/quebrado/pacoteca.jsonc", "{")
+var dois: Executavel[] = listarExecutaveis(caminhoTeste("dois"), "node")
+v.contem(erroAoEncontrar(dois, "c"), "mais de um pacote: a, b", "comando ambíguo")
+v.igual(erroAoEncontrar(dois, "a"), "a", "o pacote com o nome do comando prevalece")
+var deldel: Executavel[] = listarExecutaveis(caminhoTeste("dois"), "C:/x/deldel.exe")
+var primeiro: Executavel = deldel[0]
+v.contem(primeiro.programa.substituir("\\", "/"), "pacotes/llvm/a/", "o deldel usa a realização llvm")
+
+arquivos.remover(base)
+v.finalizar()
