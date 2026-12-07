@@ -6,6 +6,7 @@ import { funcoesNativasDelegua } from '../bibliotecas/formatadores';
 import { FuncaoNativaOuMetodoPrimitiva } from '../bibliotecas/tipos';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
 import { obterPalavraNoIntervalo } from '../utilitarios/texto';
+import { localizarMembroModulo } from './membros-modulos';
 
 function obterTextoDeConteudo(conteudo: unknown): string {
     if (!conteudo) return '';
@@ -101,7 +102,9 @@ export function proverDocumentacaoEmCodigo(documento: DocumentoLSPInterface, pos
         ...(resultado.avaliadorSintatico?.declaracoes || []),
     ];
 
-    const declaracao = localizarDeclaracaoPorNome(declaracoes, palavra);
+    // Membro de módulo de arquivo ou pacote (`m.membro`) tem prioridade sobre nomes do documento.
+    const declaracao = localizarMembroModulo(resultado, linha.substring(0, inicio), palavra)
+        ?? localizarDeclaracaoPorNome(declaracoes, palavra);
     if (declaracao) {
         const conteudo = construirConteudoParaDeclaracao(declaracao);
         if (conteudo) {

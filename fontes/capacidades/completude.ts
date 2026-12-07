@@ -1,4 +1,4 @@
-import { Classe, Const, FuncaoDeclaracao, Var } from '@designliquido/delegua/declaracoes';
+import { Classe, Const, Declaracao, FuncaoDeclaracao, InterfaceDeclaracao, Var } from '@designliquido/delegua/declaracoes';
 import primitivasDicionario from '@designliquido/delegua/bibliotecas/primitivas-dicionario';
 import primitivasNumero from '@designliquido/delegua/bibliotecas/primitivas-numero';
 import primitivasTexto from '@designliquido/delegua/bibliotecas/primitivas-texto';
@@ -17,6 +17,35 @@ import { primitivasMetodosLiquido, objetosEmRotaLiquido } from '../bibliotecas/p
 import { definicoesTagsDocumentario } from '../documentacao-em-editor/etiquetas-documentarios';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
 import { MetodoParametro, ParametroDetectado, PropriedadeParametro, TipoParametro } from '../interfaces/completude';
+import { membrosDoModulo, moduloDoReceptor } from './membros-modulos';
+
+/** Item de completude para um membro de módulo de arquivo ou pacote. */
+function completudeDeMembroModulo(declaracao: Declaracao): CompletionItem {
+    const nome: string = (declaracao as any).simbolo.lexema;
+    if (declaracao instanceof FuncaoDeclaracao) {
+        const parametros = (declaracao.funcao?.parametros || [])
+            .map((parametro: any) => `${parametro.nome?.lexema}${parametro.tipoDado ? `: ${parametro.tipoDado}` : ''}`)
+            .join(', ');
+        const tipoRetorno = (declaracao.tipo || '').replace(/^função<(.+)>$/, '$1');
+        return {
+            label: nome,
+            kind: CompletionItemKind.Function,
+            detail: `${nome}(${parametros})${tipoRetorno ? `: ${tipoRetorno}` : ''}`,
+        };
+    }
+    if (declaracao instanceof Classe) {
+        return { label: nome, kind: CompletionItemKind.Class, detail: `classe ${nome}` };
+    }
+    if (declaracao instanceof InterfaceDeclaracao) {
+        return { label: nome, kind: CompletionItemKind.Interface, detail: `interface ${nome}` };
+    }
+    const tipo = (declaracao as Var | Const).tipo;
+    return {
+        label: nome,
+        kind: declaracao instanceof Const ? CompletionItemKind.Constant : CompletionItemKind.Variable,
+        detail: tipo ? `${nome}: ${tipo}` : nome,
+    };
+}
 
 const primitivasDicionarioFormatadas = formatarPrimitivas(primitivasDicionario);
 const primitivasNumeroFormatadas = formatarPrimitivas(primitivasNumero);
@@ -436,6 +465,12 @@ export function proverItensCompletude(documento: DocumentoLSPInterface, posicao:
     if (estaEmDocumentario(documento.linhas, posicao.line, posicao.character)) {
         const completudesDoc = obterCompletudesDocumentario(textoAntesPosicao);
         if (completudesDoc.length > 0) return completudesDoc;
+    }
+
+    // `m.` com `m` módulo de arquivo ou pacote: os membros do módulo.
+    const moduloReceptor = moduloDoReceptor(resultadoAnalise, textoAntesPosicao);
+    if (moduloReceptor) {
+        return membrosDoModulo(moduloReceptor).map(completudeDeMembroModulo);
     }
 
     const detalhesEscopo = obterDetalhesEscopo(documento.linhas, posicao.line, posicao.character);
