@@ -1,21 +1,5 @@
 [
     {
-        "arquivo": "delegua-llvm/benchmarks/arvore.delegua",
-        "linha": 4,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'esquerda': é esperado um valor do tipo vetor de inteiro ou real. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "delegua-llvm/benchmarks/arvore.delegua",
-        "linha": 5,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'direita': é esperado um valor do tipo vetor de inteiro ou real. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
         "arquivo": "delegua-llvm/exemplos/delegua/constante-erro.delegua",
         "linha": 2,
         "severidade": "erro",
@@ -25,11 +9,11 @@
     },
     {
         "arquivo": "delegua-llvm/testes/exemplos/importacoes/argumento-invalido.delegua",
-        "linha": 6,
+        "linha": 5,
         "severidade": "erro",
-        "mensagem": "Esperado expressão.",
+        "mensagem": "Esperado ':' entre campo e valor.",
         "classificacao": "verdadeiro",
-        "nota": "Arquivo de teste do delegua-llvm com erro intencional."
+        "nota": "Exemplo de erro proposital: o campo 'estranha' não tem valor no retorno estruturado."
     },
     {
         "arquivo": "delegua-llvm/testes/exemplos/importacoes/com-erro-sintatico.delegua",
@@ -52,22 +36,14 @@
         "linha": 2,
         "severidade": "aviso",
         "mensagem": "Variável 'saudacao' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Declaração de nível superior de módulo é exportação."
-    },
-    {
-        "arquivo": "delegua-llvm/testes/exemplos/importacoes/implementa-fala.delegua",
-        "linha": 2,
-        "severidade": "aviso",
-        "mensagem": "Variável 'Fala' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
+        "classificacao": "verdadeiro",
+        "nota": "Por decisão de projeto, exportações de módulo não usadas no próprio arquivo continuam avisadas; só importações para re-exportação são isentas."
     },
     {
         "arquivo": "delegua-llvm/testes/exemplos/importacoes/ramo-a.delegua",
         "linha": 1,
         "severidade": "aviso",
-        "mensagem": "Variável 'triplo' foi declarada mas nunca usada.",
+        "mensagem": "Importação 'triplo' nunca é usada.",
         "classificacao": "verdadeiro",
         "nota": "Realmente não usada."
     },
@@ -75,7 +51,7 @@
         "arquivo": "delegua-llvm/testes/exemplos/importacoes/ramo-b.delegua",
         "linha": 1,
         "severidade": "aviso",
-        "mensagem": "Variável 'triplo' foi declarada mas nunca usada.",
+        "mensagem": "Importação 'triplo' nunca é usada.",
         "classificacao": "verdadeiro",
         "nota": "Realmente não usada."
     },
@@ -88,188 +64,12 @@
         "nota": "Arquivo de teste do delegua-llvm com erro intencional."
     },
     {
-        "arquivo": "delegua-llvm/testes/exemplos/importacoes/usa-classe.delegua",
-        "linha": 8,
-        "severidade": "erro",
-        "mensagem": "Esperado expressão.",
-        "classificacao": "verdadeiro",
-        "nota": "Retorno estruturado `retorna { ... }` só existe no delegua-llvm; decisão pendente sobre levar ao núcleo."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/ambiente.delegua",
-        "linha": 178,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'argumentos': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/ambiente.delegua",
-        "linha": 189,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'argumentosCmd': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/cli.delegua",
-        "linha": 15,
-        "severidade": "aviso",
-        "mensagem": "Variável 'encontrarExecutavel' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/cli.delegua",
-        "linha": 15,
-        "severidade": "aviso",
-        "mensagem": "Variável 'executarComandoInstalado' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/cli.delegua",
-        "linha": 16,
-        "severidade": "aviso",
-        "mensagem": "Variável 'abrirShell' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/cli.delegua",
-        "linha": 18,
-        "severidade": "aviso",
-        "mensagem": "Variável 'terminalSemCores' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/cli.delegua",
-        "linha": 18,
-        "severidade": "aviso",
-        "mensagem": "Variável 'removerEstilos' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/cli.delegua",
-        "linha": 19,
-        "severidade": "aviso",
-        "mensagem": "Variável 'urlUltimoLancamentoPadrao' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/executaveis.delegua",
-        "linha": 194,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'completos': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/executaveis.delegua",
-        "linha": 261,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'linhas': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/executaveis.delegua",
-        "linha": 308,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'linhas': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/executaveis.delegua",
-        "linha": 381,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'resto': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/git.delegua",
-        "linha": 154,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'argumentos': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/instalador.delegua",
-        "linha": 16,
-        "severidade": "aviso",
-        "mensagem": "Variável 'terminalSemCores' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/instalador.delegua",
-        "linha": 16,
-        "severidade": "aviso",
-        "mensagem": "Variável 'removerEstilos' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/modelos.delegua",
-        "linha": 9,
-        "severidade": "aviso",
-        "mensagem": "Variável 'campoLogico' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "É usada, mas o visitante semântico não percorre o construto que a usa."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/pacote.delegua",
-        "linha": 6,
-        "severidade": "aviso",
-        "mensagem": "Variável 'detectarTerminal' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "É usada, mas o visitante semântico não percorre o construto que a usa."
-    },
-    {
-        "arquivo": "pacote-delegua/fontes/resolvedor.delegua",
-        "linha": 10,
-        "severidade": "aviso",
-        "mensagem": "Variável 'FonteOrigens' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "É usada, mas o visitante semântico não percorre o construto que a usa."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/ambiente.teste.delegua",
-        "linha": 143,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'argumentos': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/ambiente.teste.delegua",
-        "linha": 99,
-        "severidade": "aviso",
-        "mensagem": "Variável 'roteiro' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "É usada, mas o visitante semântico não percorre o construto que a usa."
-    },
-    {
         "arquivo": "pacote-delegua/testes/autenticacao.teste.delegua",
         "linha": 9,
         "severidade": "aviso",
         "mensagem": "Variável 'rede' foi declarada mas nunca usada.",
         "classificacao": "verdadeiro",
         "nota": "Realmente não usada."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/executaveis.teste.delegua",
-        "linha": 92,
-        "severidade": "aviso",
-        "mensagem": "Variável 'roteiroSh' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "É usada, mas o visitante semântico não percorre o construto que a usa."
     },
     {
         "arquivo": "pacote-delegua/testes/git.teste.delegua",
@@ -283,7 +83,7 @@
         "arquivo": "pacote-delegua/testes/instalador.teste.delegua",
         "linha": 7,
         "severidade": "aviso",
-        "mensagem": "Variável 'Especificacao' foi declarada mas nunca usada.",
+        "mensagem": "Importação 'Especificacao' nunca é usada.",
         "classificacao": "verdadeiro",
         "nota": "Realmente não usada."
     },
@@ -291,39 +91,23 @@
         "arquivo": "pacote-delegua/testes/modelos.teste.delegua",
         "linha": 3,
         "severidade": "aviso",
-        "mensagem": "Variável 'PacotecaJsonc' foi declarada mas nunca usada.",
+        "mensagem": "Importação 'PacotecaJsonc' nunca é usada.",
         "classificacao": "verdadeiro",
         "nota": "Realmente não usada."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/origem.teste.delegua",
-        "linha": 266,
-        "severidade": "erro",
-        "mensagem": "Atribuição inválida para 'refs': é esperado um valor do tipo vetor de texto. Atual: vetor.",
-        "classificacao": "falso-positivo",
-        "nota": "A verificação de vetor exige que todo elemento seja literal."
     },
     {
         "arquivo": "pacote-delegua/testes/origem.teste.delegua",
         "linha": 3,
         "severidade": "aviso",
-        "mensagem": "Variável 'nomeManifesto' foi declarada mas nunca usada.",
+        "mensagem": "Importação 'nomeManifesto' nunca é usada.",
         "classificacao": "verdadeiro",
         "nota": "Importado e nunca usado no arquivo."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/origem.teste.delegua",
-        "linha": 5,
-        "severidade": "aviso",
-        "mensagem": "Variável 'Fonte' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Nome importado usado em método de classe, em tipo ou em interface implementada; o núcleo publicado não marca esse uso (corrigido no núcleo local)."
     },
     {
         "arquivo": "pacote-delegua/testes/origem.teste.delegua",
         "linha": 6,
         "severidade": "aviso",
-        "mensagem": "Variável 'normalizarCaminho' foi declarada mas nunca usada.",
+        "mensagem": "Importação 'normalizarCaminho' nunca é usada.",
         "classificacao": "verdadeiro",
         "nota": "Importado e nunca usado no arquivo."
     },
@@ -331,40 +115,8 @@
         "arquivo": "pacote-delegua/testes/registro.teste.delegua",
         "linha": 10,
         "severidade": "aviso",
-        "mensagem": "Variável 'Fonte' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Usada como tipo de parâmetro de função, que não é marcado como uso."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/registro.teste.delegua",
-        "linha": 10,
-        "severidade": "aviso",
-        "mensagem": "Variável 'Resultado' foi declarada mas nunca usada.",
+        "mensagem": "Importação 'Resultado' nunca é usada.",
         "classificacao": "verdadeiro",
         "nota": "Realmente não usada."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/resolvedor.teste.delegua",
-        "linha": 5,
-        "severidade": "aviso",
-        "mensagem": "Variável 'Fonte' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Usada como tipo de parâmetro de função, que não é marcado como uso."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/resolvedor.teste.delegua",
-        "linha": 5,
-        "severidade": "aviso",
-        "mensagem": "Variável 'Resultado' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "Usada como tipo de parâmetro de função, que não é marcado como uso."
-    },
-    {
-        "arquivo": "pacote-delegua/testes/restricao.teste.delegua",
-        "linha": 40,
-        "severidade": "aviso",
-        "mensagem": "Variável 'nenhuma' foi declarada mas nunca usada.",
-        "classificacao": "falso-positivo",
-        "nota": "É usada, mas o visitante semântico não percorre o construto que a usa."
     }
 ]
