@@ -6,7 +6,7 @@ import { funcoesNativasDelegua } from '../bibliotecas/formatadores';
 import { FuncaoNativaOuMetodoPrimitiva } from '../bibliotecas/tipos';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
 import { obterPalavraNoIntervalo } from '../utilitarios/texto';
-import { localizarMembroModulo } from './membros-modulos';
+import { bibliotecaPorNomeLocal, localizarMembroBiblioteca, localizarMembroModulo } from './membros-modulos';
 
 function obterTextoDeConteudo(conteudo: unknown): string {
     if (!conteudo) return '';
@@ -96,6 +96,27 @@ export function proverDocumentacaoEmCodigo(documento: DocumentoLSPInterface, pos
         start: { line: posicao.line, character: inicio },
         end: { line: posicao.line, character: fim },
     };
+
+    // Membro de biblioteca com definições publicadas pelas realizações (`rede.membro`).
+    const textoAntesPalavra = linha.substring(0, inicio);
+    const membroBiblioteca = localizarMembroBiblioteca(resultado, textoAntesPalavra, palavra);
+    if (membroBiblioteca) {
+        const { biblioteca, membro } = membroBiblioteca;
+        const prefixo = membro.tipo === 'classe' ? '' : `(${biblioteca.nome}) `;
+        return {
+            contents: { kind: MarkupKind.Markdown, value: montarConteudoHover(prefixo + membro.assinatura, membro.documentacao ?? '') },
+            range,
+        };
+    }
+    // Nome local de uma biblioteca (`rede`, em `var rede = importar("rede")`), fora de acesso a membro.
+    const biblioteca = textoAntesPalavra.trimEnd().endsWith('.') ? undefined : bibliotecaPorNomeLocal(resultado, palavra);
+    if (biblioteca) {
+        const assinatura = `(módulo) ${palavra}: ${biblioteca.nome} (realização ${biblioteca.realizacao})`;
+        return {
+            contents: { kind: MarkupKind.Markdown, value: montarConteudoHover(assinatura, biblioteca.definicao.documentacao ?? '') },
+            range,
+        };
+    }
 
     const declaracoes = [
         ...(resultado.declaracoesPreCarregadas || []),
