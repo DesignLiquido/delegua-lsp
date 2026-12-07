@@ -24,3 +24,12 @@ export function obterPalavraNoIntervalo(linha: string, caractere: number): Inter
 
     return { palavra: linha.slice(inicio, fim), inicio, fim };
 }
+
+/**
+ * Coluna (a partir de 0, como no LSP) em que começa o símbolo. As colunas dos
+ * símbolos do lexador de Delégua começam em 1; sem coluna, devolve 0.
+ */
+export function colunaDoSimbolo(simbolo: { colunaInicio?: number } | undefined): number {
+    const coluna = Number(simbolo?.colunaInicio);
+    return Number.isFinite(coluna) && coluna > 0 ? coluna - 1 : 0;
+}

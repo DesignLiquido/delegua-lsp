@@ -4,7 +4,7 @@ import { Location, Position } from 'vscode-languageserver-types';
 import { obterResultado } from '../analise/cache-analise';
 import { AmbienteLSPInterface } from '../interfaces/ambiente-lsp-interface';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
-import { obterPalavraNoIntervalo } from '../utilitarios/texto';
+import { colunaDoSimbolo, obterPalavraNoIntervalo } from '../utilitarios/texto';
 import { caminhoParaUri, varrerArquivosWorkspace } from '../utilitarios/varredura-workspace';
 
 function escaparRegex(texto: string): string {
@@ -41,23 +41,23 @@ function coletarPosicoesDeclaracao(declaracoes: Declaracao[], palavra: string, u
         const uriStr = caminhoParaUri((declaracao as any).caminhoArquivoDefinicao || uriPadrao.replace(/^file:\/\/\//, '').replace(/^file:\/\//, ''));
 
         if (simbolo?.lexema === palavra) {
-            posicoes.add(`${uriStr}#${Number(simbolo.linha) - 1}:${simbolo.colunaInicio ?? 0}`);
+            posicoes.add(`${uriStr}#${Number(simbolo.linha) - 1}:${colunaDoSimbolo(simbolo)}`);
         }
 
         if (declaracao instanceof Classe) {
             if (declaracao.simbolo?.lexema === palavra) {
-                posicoes.add(`${uriStr}#${Number(declaracao.simbolo.linha) - 1}:${declaracao.simbolo.colunaInicio ?? 0}`);
+                posicoes.add(`${uriStr}#${Number(declaracao.simbolo.linha) - 1}:${colunaDoSimbolo(declaracao.simbolo)}`);
             }
 
             for (const metodo of declaracao.metodos || []) {
                 if (metodo.simbolo?.lexema === palavra) {
-                    posicoes.add(`${uriStr}#${Number(metodo.simbolo.linha) - 1}:${metodo.simbolo.colunaInicio ?? 0}`);
+                    posicoes.add(`${uriStr}#${Number(metodo.simbolo.linha) - 1}:${colunaDoSimbolo(metodo.simbolo)}`);
                 }
             }
 
             for (const propriedade of declaracao.propriedades || []) {
                 if (propriedade.nome?.lexema === palavra) {
-                    posicoes.add(`${uriStr}#${Number(propriedade.nome.linha) - 1}:${propriedade.nome.colunaInicio ?? 0}`);
+                    posicoes.add(`${uriStr}#${Number(propriedade.nome.linha) - 1}:${colunaDoSimbolo(propriedade.nome)}`);
                 }
             }
         }

@@ -5,7 +5,7 @@ import { obterResultado } from '../analise/cache-analise';
 import { obterDefinicoesPorContexto } from '../analise/cache-definicoes';
 import { AmbienteLSPInterface } from '../interfaces/ambiente-lsp-interface';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
-import { obterPalavraNoIntervalo } from '../utilitarios/texto';
+import { colunaDoSimbolo, obterPalavraNoIntervalo } from '../utilitarios/texto';
 
 function normalizarCaminho(ambiente: AmbienteLSPInterface, caminho: string): string {
     return ambiente.caminhos.normalizar(caminho).replace(/\\/g, '/').toLowerCase();
@@ -43,7 +43,7 @@ function localizarEmDeclaracoes(declaracoes: Declaracao[], palavra: string, uriP
         const simbolo = (declaracao as any).simbolo;
         if (simbolo?.lexema === palavra) {
             const linha = Number(simbolo.linha) - 1;
-            const coluna = simbolo.colunaInicio ?? 0;
+            const coluna = colunaDoSimbolo(simbolo);
             return { uri: uriDeclaracao, range: { start: { line: linha, character: coluna }, end: { line: linha, character: coluna + palavra.length } } };
         }
 
@@ -51,7 +51,7 @@ function localizarEmDeclaracoes(declaracoes: Declaracao[], palavra: string, uriP
             for (const metodo of declaracao.metodos) {
                 if (metodo.simbolo.lexema === palavra) {
                     const linha = Number(metodo.simbolo.linha) - 1;
-                    const coluna = metodo.simbolo.colunaInicio ?? 0;
+                    const coluna = colunaDoSimbolo(metodo.simbolo);
                     return { uri: uriDeclaracao, range: { start: { line: linha, character: coluna }, end: { line: linha, character: coluna + palavra.length } } };
                 }
             }
@@ -119,7 +119,7 @@ function localizarSimboloImportado(
     const simbolo = (declaracao as any).simbolo;
     return {
         uri: uriDeclaracao,
-        range: { start: { line: Number(simbolo.linha) - 1, character: simbolo.colunaInicio ?? 0 }, end: { line: Number(simbolo.linha) - 1, character: (simbolo.colunaInicio ?? 0) + palavra.length } },
+        range: { start: { line: Number(simbolo.linha) - 1, character: colunaDoSimbolo(simbolo) }, end: { line: Number(simbolo.linha) - 1, character: colunaDoSimbolo(simbolo) + palavra.length } },
     };
 }
 
@@ -151,7 +151,7 @@ function localizarMetodoEmClasse(declaracoes: Declaracao[], nomeClasse: string, 
         }
         const uriDeclaracao = obterUriDeclaracao(declaracao, uriPadrao);
         const linha = Number(metodo.simbolo.linha) - 1;
-        const coluna = metodo.simbolo.colunaInicio ?? 0;
+        const coluna = colunaDoSimbolo(metodo.simbolo);
         return { uri: uriDeclaracao, range: { start: { line: linha, character: coluna }, end: { line: linha, character: coluna + nomeMetodo.length } } };
     }
     return undefined;
@@ -177,7 +177,7 @@ function localizarPropriedadeClasse(declaracoes: Declaracao[], palavra: string, 
     }
 
     const linha = Number(propriedade.nome.linha) - 1;
-    const coluna = propriedade.nome.colunaInicio ?? 0;
+    const coluna = colunaDoSimbolo(propriedade.nome);
     return { uri: uriPadrao, range: { start: { line: linha, character: coluna }, end: { line: linha, character: coluna + palavra.length } } };
 }
 

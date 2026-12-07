@@ -31,7 +31,7 @@ import {
     criarContextoImportacao,
     uriParaCaminho,
 } from './analise/avaliador-sintatico-com-importacao';
-import { definirResultado, obterDiagnosticos, obterResultadoValido } from './analise/cache-analise';
+import { definirResultado, obterDiagnosticos, obterResultado, obterResultadoValido } from './analise/cache-analise';
 import { definirDefinicoes } from './analise/cache-definicoes';
 import {
     calcularIntervalosComErroSintatico,
@@ -46,6 +46,7 @@ import {
     FabricaAnalisadoresDialeto,
     OpcoesAnaliseInterface,
 } from './interfaces/opcoes-analise-interface';
+import { ResultadoAnaliseInterface } from './interfaces/resultado-analise-interface';
 import { obterExtensao } from './utilitarios/documento';
 
 export const EXTENSOES_SUPORTADAS = ['alg', 'birl', 'delegua', 'mapler', 'pitu', 'pitugues', 'por', 'poti', 'potigol', 'visualg'];
@@ -204,6 +205,12 @@ export async function executarAnalises(
 
         if (avaliadorSintatico instanceof AvaliadorSintaticoComImportacao) {
             dependenciasArquivos = [...dependenciasArquivos, ...avaliadorSintatico.obterArquivosLidos().keys()];
+            // Funções, variáveis e constantes importadas também têm documentação e definição.
+            const jaPresentes = new Set(declaracoesPreCarregadas);
+            declaracoesPreCarregadas = [
+                ...declaracoesPreCarregadas,
+                ...avaliadorSintatico.obterDeclaracoesImportadas().filter(d => !jaPresentes.has(d)),
+            ];
         }
         dependenciasArquivos = Array.from(new Set(dependenciasArquivos));
     }
@@ -259,4 +266,26 @@ export async function executarAnalises(
     });
 
     return listaOcorrencias;
+}
+
+/**
+ * Devolve o resultado da análise do documento, analisando-o se ele não estiver
+ * na cache. Os resultados expiram (`TEMPO_VIDA_PADRAO_CACHE_ANALISE_MS`): sem
+ * isto, um documento aberto há muito tempo sem edições ficaria sem documentação,
+ * definição e completude.
+ * @returns O resultado da análise e, se o documento foi analisado agora, os
+ *          diagnósticos produzidos, para que quem chama possa publicá-los.
+ */
+export async function garantirResultadoAnalise(
+    documento: DocumentoLSPInterface,
+    chaveWorkspace: string,
+    ambiente?: AmbienteLSPInterface,
+    opcoes: OpcoesAnaliseInterface = {}
+): Promise<{ resultado: ResultadoAnaliseInterface | undefined; diagnosticos?: Diagnostic[] }> {
+    const resultado = obterResultado(documento.uri);
+    if (resultado) {
+        return { resultado };
+    }
+    const diagnosticos = await executarAnalises(documento, chaveWorkspace, ambiente, opcoes);
+    return { resultado: obterResultado(documento.uri), diagnosticos };
 }

@@ -128,6 +128,12 @@ function removerComentariosJsonc(texto: string): string {
 export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
     protected nomesImportados = new Set<string>();
     protected arquivosLidos = new Map<string, number>();
+    /**
+     * Funções, variáveis e constantes importadas de outros arquivos, pelo nome
+     * usado no código. Não são tipos, e por isso não entram em
+     * `tiposDefinidosEmCodigo`; servem à documentação e à definição.
+     */
+    protected declaracoesImportadas = new Map<string, Declaracao>();
 
     constructor(
         protected readonly contexto: ContextoImportacaoInterface,
@@ -142,6 +148,7 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
     ): Promise<RetornoAvaliadorSintaticoInterface<Declaracao>> {
         this.nomesImportados = new Set();
         this.arquivosLidos = new Map();
+        this.declaracoesImportadas = new Map();
         return await super.analisar(retornoLexador, hashArquivo);
     }
 
@@ -152,6 +159,11 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
 
     obterNomesImportados(): Set<string> {
         return this.nomesImportados;
+    }
+
+    /** Funções, variáveis e constantes importadas de outros arquivos. */
+    obterDeclaracoesImportadas(): Declaracao[] {
+        return Array.from(this.declaracoesImportadas.values());
     }
 
     override async declaracaoImportar(): Promise<Importar> {
@@ -441,8 +453,10 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
         } else if (declaracao instanceof FuncaoDeclaracao) {
             tipo = declaracao.tipo || 'qualquer';
             this.pilhaEscopos.registrarReferenciaFuncao(nome, declaracao);
+            this.declaracoesImportadas.set(nome, declaracao);
         } else if (declaracao instanceof Var || declaracao instanceof Const) {
             tipo = declaracao.tipo || 'qualquer';
+            this.declaracoesImportadas.set(nome, declaracao);
         }
 
         this.pilhaEscopos.definirInformacoesVariavel(nome, new InformacaoElementoSintatico(nome, tipo));
