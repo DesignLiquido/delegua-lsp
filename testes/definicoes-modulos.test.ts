@@ -154,7 +154,10 @@ describe('definições de módulos de bibliotecas', () => {
         it('segue as realizações declaradas pelo projeto', async () => {
             const { resultado } = await analisar({ '/proj/pacoteca.jsonc': '{ "realizacoes": ["node"] }' });
             expect(resultado.bibliotecasImportadas!.j.realizacao).toBe('node');
-            expect(resultado.bibliotecasImportadas!.j.definicao.membros.textoParaJson.tipoRetorno).toBe('dicionário');
+            // As assinaturas de `json` são as mesmas nas duas realizações; a documentação, não.
+            const definicao = resultado.bibliotecasImportadas!.j.definicao;
+            expect(definicao).toEqual(COPIAS_DEFINICOES_MODULOS.node.modulos.json);
+            expect(definicao).not.toEqual(COPIAS_DEFINICOES_MODULOS.llvm.modulos.json);
         });
 
         it('tipa as chamadas a membros', async () => {

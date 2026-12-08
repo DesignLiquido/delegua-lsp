@@ -27,6 +27,21 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                     "ehValor": true,
                     "documentacao": "Quantidade de argumentos informados ao programa."
                 },
+                "quantidadeArgumentos": {
+                    "argumentos": [],
+                    "tipoRetorno": "inteiro",
+                    "documentacao": "Quantidade de argumentos informados ao programa."
+                },
+                "argumento": {
+                    "argumentos": [
+                        {
+                            "nome": "indice",
+                            "tipo": "inteiro"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "Argumento de índice `indice` (a partir de 0), ou texto vazio fora do intervalo."
+                },
                 "temArgumento": {
                     "argumentos": [
                         {
@@ -62,7 +77,7 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                             "tipo": "texto"
                         }
                     ],
-                    "tipoRetorno": "Arquivo"
+                    "tipoRetorno": "opaco:arquivo"
                 },
                 "diretorioAtual": {
                     "argumentos": [],
@@ -112,6 +127,84 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         }
                     ],
                     "tipoRetorno": "lógico"
+                },
+                "paraTexto": {
+                    "argumentos": [
+                        {
+                            "nome": "arquivo",
+                            "tipo": "opaco:arquivo"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "Conteúdo carregado do arquivo aberto."
+                },
+                "escrever": {
+                    "argumentos": [
+                        {
+                            "nome": "arquivo",
+                            "tipo": "opaco:arquivo"
+                        },
+                        {
+                            "nome": "texto",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Acrescenta `texto` ao final do arquivo aberto."
+                },
+                "sobrescrever": {
+                    "argumentos": [
+                        {
+                            "nome": "arquivo",
+                            "tipo": "opaco:arquivo"
+                        },
+                        {
+                            "nome": "texto",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Substitui o conteúdo do arquivo aberto por `texto`."
+                },
+                "recarregar": {
+                    "argumentos": [
+                        {
+                            "nome": "arquivo",
+                            "tipo": "opaco:arquivo"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Lê novamente o conteúdo do arquivo aberto."
+                },
+                "instanciaEArquivo": {
+                    "argumentos": [
+                        {
+                            "nome": "arquivo",
+                            "tipo": "opaco:arquivo"
+                        }
+                    ],
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o arquivo aberto é um arquivo."
+                },
+                "instanciaEDiretorio": {
+                    "argumentos": [
+                        {
+                            "nome": "arquivo",
+                            "tipo": "opaco:arquivo"
+                        }
+                    ],
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o arquivo aberto é um diretório."
+                },
+                "liberar": {
+                    "argumentos": [
+                        {
+                            "nome": "arquivo",
+                            "tipo": "opaco:arquivo"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Libera o arquivo aberto antes do fim do seu ciclo de vida."
                 },
                 "existe": {
                     "argumentos": [
@@ -996,17 +1089,17 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                     "argumentos": [
                         {
                             "nome": "tamanho",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
-                    "tipoRetorno": "bytes",
-                    "documentacao": "# `criptografia.gerarBytesAleatorios(tamanho)`\n\nGera bytes aleatórios criptograficamente seguros.\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar bytes = criptografia.gerarBytesAleatorios(16)\nescreva(bytes) // Gera 16 bytes aleatórios\n```\n"
+                    "tipoRetorno": "texto",
+                    "documentacao": "# `criptografia.gerarBytesAleatorios(tamanho)`\n\nGera bytes aleatórios criptograficamente seguros, em texto hexadecimal (o dobro de caracteres).\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar bytes = criptografia.gerarBytesAleatorios(16)\nescreva(bytes) // 16 bytes aleatórios, em 32 caracteres hexadecimais\n```\n"
                 },
                 "gerarTextoAleatorio": {
                     "argumentos": [
                         {
                             "nome": "tamanho",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "texto",
@@ -1046,10 +1139,14 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         {
                             "nome": "chave",
                             "tipo": "texto"
+                        },
+                        {
+                            "nome": "iv",
+                            "tipo": "texto"
                         }
                     ],
-                    "tipoRetorno": "dicionário",
-                    "documentacao": "# `criptografia.criptografarAes256(texto, chave)`\n\nCriptografa um texto usando AES-256-GCM (modo autenticado).\nO authTag é automaticamente incluído no resultado para garantir segurança em ambos os ambientes.\n\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar texto = \"Mensagem secreta\"\nvar chave = \"minha-chave-super-secreta-aqui!\" // 32 caracteres\nvar resultado = criptografia.criptografarAes256(texto, chave)\nescreva(resultado.textoCriptografado) // Texto criptografado (com authTag embutido)\nescreva(resultado.iv) // Vetor de inicialização\n```\n"
+                    "tipoRetorno": "texto",
+                    "documentacao": "# `criptografia.criptografarAes256(texto, chave, iv)`\n\nCriptografa um texto usando AES-256-GCM (modo autenticado), como na realização llvm.\nA chave AES é o SHA-256 de `chave`, e o vetor de inicialização, os 12 primeiros bytes do MD5 de `iv`.\nRetorna os dados cifrados seguidos da etiqueta de autenticação, em hexadecimal.\n\nSem `iv`, vale a forma anterior do node: o resultado é um dicionário com `textoCriptografado` (Base64) e `iv` (hexadecimal, aleatório).\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar cifrado = criptografia.criptografarAes256(\"Mensagem secreta\", \"minha-chave\", \"meu-iv\")\nescreva(cifrado) // Texto hexadecimal\n```\n"
                 },
                 "descriptografarAes256": {
                     "argumentos": [
@@ -1067,13 +1164,13 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         }
                     ],
                     "tipoRetorno": "texto",
-                    "documentacao": "# `criptografia.descriptografarAes256(textoCriptografado, chave, iv)`\n\nDescriptografa um texto criptografado com AES-256-GCM.\nO authTag é automaticamente extraído do texto criptografado - não é necessário passá-lo separadamente.\nAPI unificada: funciona identicamente em Node.js e navegadores.\n\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar chave = \"minha-chave-super-secreta-aqui!\"\nvar resultado = criptografia.criptografarAes256(\"Mensagem secreta\", chave)\n\n// Descriptografar - mesma API em Node.js e navegador!\nvar descriptografado = criptografia.descriptografarAes256(\n    resultado.textoCriptografado,\n    chave,\n    resultado.iv\n)\nescreva(descriptografado) // \"Mensagem secreta\"\n```\n"
+                    "documentacao": "# `criptografia.descriptografarAes256(textoCriptografado, chave, iv)`\n\nDescriptografa um texto criptografado com AES-256-GCM por `criptografarAes256(texto, chave, iv)`,\ncom a mesma chave e o mesmo `iv`. Retorna `nulo` se o texto não puder ser decifrado.\nTambém decifra a forma anterior do node: `textoCriptografado` e `iv` do dicionário que ela retornava.\n\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar cifrado = criptografia.criptografarAes256(\"Mensagem secreta\", \"minha-chave\", \"meu-iv\")\nvar descriptografado = criptografia.descriptografarAes256(cifrado, \"minha-chave\", \"meu-iv\")\nescreva(descriptografado) // \"Mensagem secreta\"\n```\n"
                 },
                 "gerarParChavesRsa": {
                     "argumentos": [
                         {
                             "nome": "tamanhoChave",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "dicionário",
@@ -1083,11 +1180,45 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                     "argumentos": [
                         {
                             "nome": "tamanhoModulo",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "dicionário",
                     "documentacao": "# `criptografia.gerarParChavesRsaAssinatura(tamanhoModulo)`\n\nGera um par de chaves RSA (pública e privada) para assinatura digital.\n\n\n ## Exemplo de Código\nvar criptografia = importar(\"criptografia\")\nvar par = criptografia.gerarParChavesRsaAssinatura(2048)\nvar documento = \"Texto importante\"\nvar assinatura = criptografia.assinarRsa(documento, par.chavePrivada)\nvar valida = criptografia.verificarAssinaturaRsa(documento, assinatura, par.chavePublica)\nescreva(valida) // verdadeiro\n```\n"
+                },
+                "gerarChavePrivadaRsa": {
+                    "argumentos": [
+                        {
+                            "nome": "bits",
+                            "tipo": "inteiro"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "# `criptografia.gerarChavePrivadaRsa(bits)`\n\nGera uma chave privada RSA com o número de bits informado, em formato PEM.\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar privada = criptografia.gerarChavePrivadaRsa(2048)\nvar publica = criptografia.derivarChavePublicaRsa(privada)\n```\n"
+                },
+                "derivarChavePublicaRsa": {
+                    "argumentos": [
+                        {
+                            "nome": "chavePrivada",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "# `criptografia.derivarChavePublicaRsa(chavePrivada)`\n\nChave pública RSA (PEM) correspondente à chave privada.\n"
+                },
+                "descriptografarRsa": {
+                    "argumentos": [
+                        {
+                            "nome": "textoCriptografado",
+                            "tipo": "texto"
+                        },
+                        {
+                            "nome": "chavePrivada",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "# `criptografia.descriptografarRsa(textoCriptografado, chavePrivada)`\n\nDecifra, com a chave privada RSA, o texto produzido por `criptografarRsa`.\n"
                 },
                 "criptografarRsa": {
                     "argumentos": [
@@ -1101,7 +1232,7 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         }
                     ],
                     "tipoRetorno": "texto",
-                    "documentacao": "# `criptografia.criptografarRsa(texto, chavePublica)`\n\nCriptografa um texto usando uma chave pública RSA.\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar par = criptografia.gerarParChavesRsa(2048)\nvar texto = \"Mensagem confidencial\"\nvar criptografado = criptografia.criptografarRsa(texto, par.chavePublica)\nescreva(criptografado) // Texto criptografado em Base64\n```\n"
+                    "documentacao": "# `criptografia.criptografarRsa(texto, chavePublica)`\n\nCriptografa um texto usando uma chave pública RSA.\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar par = criptografia.gerarParChavesRsa(2048)\nvar texto = \"Mensagem confidencial\"\nvar criptografado = criptografia.criptografarRsa(texto, par.chavePublica)\nescreva(criptografado) // RSA-OAEP com SHA-256, em hexadecimal\n```\n"
                 },
                 "assinarRsa": {
                     "argumentos": [
@@ -1115,7 +1246,7 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         }
                     ],
                     "tipoRetorno": "texto",
-                    "documentacao": "# `criptografia.assinarRsa(texto, chavePrivada)`\n\nAssina digitalmente um texto usando uma chave privada RSA.\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar par = criptografia.gerarParChavesRsa(2048)\nvar texto = \"Documento importante\"\nvar assinatura = criptografia.assinarRsa(texto, par.chavePrivada)\nescreva(assinatura) // Assinatura em Base64\n```\n"
+                    "documentacao": "# `criptografia.assinarRsa(texto, chavePrivada)`\n\nAssina digitalmente um texto usando uma chave privada RSA.\n\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar par = criptografia.gerarParChavesRsa(2048)\nvar texto = \"Documento importante\"\nvar assinatura = criptografia.assinarRsa(texto, par.chavePrivada)\nescreva(assinatura) // Assinatura (SHA-256), em hexadecimal\n```\n"
                 },
                 "verificarAssinaturaRsa": {
                     "argumentos": [
@@ -1147,11 +1278,11 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         },
                         {
                             "nome": "iteracoes",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         },
                         {
                             "nome": "tamanhoChave",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "texto",
@@ -1161,7 +1292,7 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                     "argumentos": [
                         {
                             "nome": "tamanho",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "texto",
@@ -1213,7 +1344,7 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         },
                         {
                             "nome": "deslocamento",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "texto",
@@ -1227,7 +1358,7 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         },
                         {
                             "nome": "deslocamento",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "texto",
@@ -1238,10 +1369,6 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         {
                             "nome": "texto",
                             "tipo": "texto"
-                        },
-                        {
-                            "nome": "opcoes",
-                            "tipo": "dicionário"
                         }
                     ],
                     "tipoRetorno": "texto",
@@ -1250,16 +1377,12 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                 "descriptografarDeMeninoDoAcre": {
                     "argumentos": [
                         {
-                            "nome": "textoCifrado",
+                            "nome": "texto",
                             "tipo": "texto"
-                        },
-                        {
-                            "nome": "opcoes",
-                            "tipo": "dicionário"
                         }
                     ],
                     "tipoRetorno": "texto",
-                    "documentacao": "# `criptografia.descriptografarDeMeninoDoAcre(textoCifrado)`\n\nDescriptografa texto cifrado em símbolos do tema escolhido (rúnico ou alquímico) de volta para texto latino.\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar cifrado = \"⚛️🔺...\" // Texto cifrado em símbolos\nvar original = criptografia.descriptografarDeMeninoDoAcre(cifrado, {\"tema\": \"alquimico\"})\nescreva(original) // \"Busquem conhecimento\"\n```\n"
+                    "documentacao": "# `criptografia.descriptografarDeMeninoDoAcre(texto)`\n\nDescriptografa texto cifrado em símbolos do tema escolhido (rúnico ou alquímico) de volta para texto latino.\n\n ## Exemplo de Código\n\n\n```delegua\nvar criptografia = importar(\"criptografia\")\nvar cifrado = \"⚛️🔺...\" // Texto cifrado em símbolos\nvar original = criptografia.descriptografarDeMeninoDoAcre(cifrado, {\"tema\": \"alquimico\"})\nescreva(original) // \"Busquem conhecimento\"\n```\n"
                 }
             }
         },
@@ -1272,26 +1395,26 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                             "tipo": "texto"
                         },
                         {
-                            "nome": "opcoes",
-                            "tipo": "qualquer"
+                            "nome": "separador",
+                            "tipo": "inteiro"
                         }
                     ],
-                    "tipoRetorno": "qualquer",
-                    "documentacao": "# `csv.textoParaObjetoCsv(texto, opcoes?)`\n\nConverte um texto CSV em uma tabela (vetor de vetores) ou uma lista de registros (vetor de dicionários).\n\n## Parâmetros\n\n- `texto`: O texto CSV a ser analisado.\n- `opcoes` (opcional): Dicionário com opções de análise.\n  - `delimitador`: Caractere delimitador (padrão: `,`).\n  - `aspas`: Caractere de aspas (padrão: `\"`).\n  - `quebraLinha`: Caractere de quebra de linha (padrão: `\\n`).\n  - `cabecalho`: Se `verdadeiro`, retorna vetor de dicionários (padrão: `falso`).\n  - `ignorarLinhasVazias`: Se `verdadeiro`, ignora linhas vazias (padrão: `verdadeiro`).\n\n## Retorno\n\nRetorna um vetor de vetores (tabela) ou um vetor de dicionários (se `cabecalho` for `verdadeiro`).\n\n## Exemplo de Código\n\n```delegua\nimportar tudo como csv de 'csv'\n\nvar texto = \"nome,idade\\nAna,30\\nBeto,25\"\n\n// Como tabela (vetor de vetores)\nvar tabela = csv.textoParaObjetoCsv(texto)\nescreva(tabela) // [['nome', 'idade'], ['Ana', '30'], ['Beto', '25']]\n\n// Como lista de registros (vetor de dicionários)\nvar registros = csv.textoParaObjetoCsv(texto, { 'cabecalho': verdadeiro })\nescreva(registros) // [{'nome': 'Ana', 'idade': '30'}, {'nome': 'Beto', 'idade': '25'}]\n```"
+                    "tipoRetorno": "opaco:csv",
+                    "documentacao": "# `csv.textoParaObjetoCsv(texto, separador)`\n\nConverte um texto CSV em uma tabela (vetor de vetores) ou uma lista de registros (vetor de dicionários).\n\n## Parâmetros\n\n- `texto`: O texto CSV a ser analisado.\n- `separador`: Código do caractere separador (44 para `,`, 59 para `;`), como na realização llvm.\n  No node, também pode ser um dicionário com opções de análise:\n  - `delimitador`: Caractere delimitador (padrão: `,`).\n  - `aspas`: Caractere de aspas (padrão: `\"`).\n  - `quebraLinha`: Caractere de quebra de linha (padrão: `\\n`).\n  - `cabecalho`: Se `verdadeiro`, retorna vetor de dicionários (padrão: `falso`).\n  - `ignorarLinhasVazias`: Se `verdadeiro`, ignora linhas vazias (padrão: `verdadeiro`).\n\n## Retorno\n\nRetorna um vetor de vetores (tabela) ou um vetor de dicionários (se `cabecalho` for `verdadeiro`).\n\n## Exemplo de Código\n\n```delegua\nimportar tudo como csv de 'csv'\n\nvar texto = \"nome,idade\\nAna,30\\nBeto,25\"\n\n// Como tabela (vetor de vetores)\nvar tabela = csv.textoParaObjetoCsv(texto)\nescreva(tabela) // [['nome', 'idade'], ['Ana', '30'], ['Beto', '25']]\n\n// Como lista de registros (vetor de dicionários)\nvar registros = csv.textoParaObjetoCsv(texto, { 'cabecalho': verdadeiro })\nescreva(registros) // [{'nome': 'Ana', 'idade': '30'}, {'nome': 'Beto', 'idade': '25'}]\n```"
                 },
                 "objetoCsvParaTexto": {
                     "argumentos": [
                         {
-                            "nome": "linhas",
-                            "tipo": "qualquer"
+                            "nome": "tabela",
+                            "tipo": "opaco:csv"
                         },
                         {
-                            "nome": "opcoes",
-                            "tipo": "qualquer"
+                            "nome": "separador",
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "texto",
-                    "documentacao": "# `csv.objetoCsvParaTexto(linhas, opcoes?)`\n\nConverte uma tabela (vetor de vetores) em um texto CSV.\n\n## Parâmetros\n\n- `linhas`: A tabela (vetor de vetores) a ser convertida.\n- `opcoes` (opcional): Dicionário com opções de serialização.\n  - `delimitador`: Caractere delimitador (padrão: `,`).\n  - `aspas`: Caractere de aspas (padrão: `\"`).\n  - `quebraLinha`: Caractere de quebra de linha (padrão: `\\n`).\n\n## Retorno\n\nRetorna o texto CSV resultante.\n\n## Exemplo de Código\n\n```delegua\nimportar tudo como csv de 'csv'\n\nvar linhas = [\n    ['nome', 'idade'],\n    ['Ana', '30'],\n    ['Beto', '25']\n]\n\nvar texto = csv.objetoCsvParaTexto(linhas)\nescreva(texto)\n// nome,idade\n// Ana,30\n// Beto,25\n```"
+                    "documentacao": "# `csv.objetoCsvParaTexto(tabela, separador)`\n\nConverte uma tabela (vetor de vetores) em um texto CSV.\n\n## Parâmetros\n\n- `tabela`: A tabela (vetor de vetores) a ser convertida.\n- `separador`: Código do caractere separador (44 para `,`, 59 para `;`), como na realização llvm.\n  No node, também pode ser um dicionário com opções de serialização:\n  - `delimitador`: Caractere delimitador (padrão: `,`).\n  - `aspas`: Caractere de aspas (padrão: `\"`).\n  - `quebraLinha`: Caractere de quebra de linha (padrão: `\\n`).\n\n## Retorno\n\nRetorna o texto CSV resultante.\n\n## Exemplo de Código\n\n```delegua\nimportar tudo como csv de 'csv'\n\nvar linhas = [\n    ['nome', 'idade'],\n    ['Ana', '30'],\n    ['Beto', '25']\n]\n\nvar texto = csv.objetoCsvParaTexto(linhas)\nescreva(texto)\n// nome,idade\n// Ana,30\n// Beto,25\n```"
                 },
                 "vetorDicionariosParaCsv": {
                     "argumentos": [
@@ -1310,6 +1433,86 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                     ],
                     "tipoRetorno": "texto",
                     "documentacao": "# `csv.vetorDicionariosParaCsv(registros, colunas?, opcoes?)`\n\nConverte um vetor de dicionários em um texto CSV. Gera automaticamente o cabeçalho com os nomes das colunas.\n\n## Parâmetros\n\n- `registros`: O vetor de dicionários a ser convertido.\n- `colunas` (opcional): Vetor com os nomes das colunas a incluir e sua ordem. Se não informado, usa as chaves do primeiro registro.\n- `opcoes` (opcional): Dicionário com opções de serialização.\n  - `delimitador`: Caractere delimitador (padrão: `,`).\n  - `aspas`: Caractere de aspas (padrão: `\"`).\n  - `quebraLinha`: Caractere de quebra de linha (padrão: `\\n`).\n\n## Retorno\n\nRetorna o texto CSV resultante, incluindo a linha de cabeçalho.\n\n## Exemplo de Código\n\n```delegua\nimportar tudo como csv de 'csv'\n\nvar registros = [\n    { 'nome': 'Ana', 'idade': 28, 'cidade': 'Rio de Janeiro' },\n    { 'nome': 'Bruno', 'idade': 34, 'cidade': 'São Paulo' },\n    { 'nome': 'Carla', 'idade': 23, 'cidade': 'Belo Horizonte' }\n]\n\n// Usando todas as colunas\nvar texto = csv.vetorDicionariosParaCsv(registros)\nescreva(texto)\n// nome,idade,cidade\n// Ana,28,Rio de Janeiro\n// Bruno,34,São Paulo\n// Carla,23,Belo Horizonte\n\n// Selecionando colunas específicas\nvar texto2 = csv.vetorDicionariosParaCsv(registros, ['cidade', 'nome'])\nescreva(texto2)\n// cidade,nome\n// Rio de Janeiro,Ana\n// São Paulo,Bruno\n// Belo Horizonte,Carla\n```"
+                },
+                "lerCsv": {
+                    "argumentos": [
+                        {
+                            "nome": "caminho",
+                            "tipo": "texto"
+                        },
+                        {
+                            "nome": "separador",
+                            "tipo": "inteiro"
+                        }
+                    ],
+                    "tipoRetorno": "opaco:csv",
+                    "documentacao": "Lê o arquivo CSV do caminho informado, ou `nulo` se ele não puder ser lido."
+                },
+                "escreverCsv": {
+                    "argumentos": [
+                        {
+                            "nome": "caminho",
+                            "tipo": "texto"
+                        },
+                        {
+                            "nome": "tabela",
+                            "tipo": "opaco:csv"
+                        },
+                        {
+                            "nome": "separador",
+                            "tipo": "inteiro"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Escreve a tabela no arquivo CSV do caminho informado."
+                },
+                "totalLinhas": {
+                    "argumentos": [
+                        {
+                            "nome": "tabela",
+                            "tipo": "opaco:csv"
+                        }
+                    ],
+                    "tipoRetorno": "inteiro",
+                    "documentacao": "Número de linhas da tabela."
+                },
+                "totalColunas": {
+                    "argumentos": [
+                        {
+                            "nome": "tabela",
+                            "tipo": "opaco:csv"
+                        }
+                    ],
+                    "tipoRetorno": "inteiro",
+                    "documentacao": "Número de colunas da tabela."
+                },
+                "obterCelula": {
+                    "argumentos": [
+                        {
+                            "nome": "tabela",
+                            "tipo": "opaco:csv"
+                        },
+                        {
+                            "nome": "linha",
+                            "tipo": "inteiro"
+                        },
+                        {
+                            "nome": "coluna",
+                            "tipo": "inteiro"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "Texto da célula na linha e coluna informadas (a partir de 0), ou `nulo` fora dos limites."
+                },
+                "liberar": {
+                    "argumentos": [
+                        {
+                            "nome": "tabela",
+                            "tipo": "opaco:csv"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Libera a tabela antes do fim do seu ciclo de vida."
                 }
             }
         },
@@ -1901,28 +2104,6 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
         },
         "json": {
             "membros": {
-                "importarArquivoJson": {
-                    "argumentos": [
-                        {
-                            "nome": "caminhoArquivo",
-                            "tipo": "texto"
-                        }
-                    ],
-                    "tipoRetorno": "dicionário"
-                },
-                "exportarObjetoParaArquivoJson": {
-                    "argumentos": [
-                        {
-                            "nome": "conteudoJson",
-                            "tipo": "dicionário"
-                        },
-                        {
-                            "nome": "caminhoArquivo",
-                            "tipo": "texto"
-                        }
-                    ],
-                    "tipoRetorno": "vazio"
-                },
                 "textoParaJson": {
                     "argumentos": [
                         {
@@ -1930,16 +2111,255 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                             "tipo": "texto"
                         }
                     ],
-                    "tipoRetorno": "dicionário"
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Converte texto JSON em valor JSON, ou `nulo` se o texto for inválido."
                 },
                 "objetoParaTextoJson": {
                     "argumentos": [
                         {
                             "nome": "objeto",
-                            "tipo": "qualquer"
+                            "tipo": "opaco:json"
                         }
                     ],
-                    "tipoRetorno": "texto"
+                    "tipoRetorno": "texto",
+                    "documentacao": "Converte o valor JSON em texto JSON compacto."
+                },
+                "importarArquivoJson": {
+                    "argumentos": [
+                        {
+                            "nome": "caminhoArquivo",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Lê o arquivo e interpreta seu conteúdo como JSON, ou `nulo` em caso de falha."
+                },
+                "exportarObjetoParaArquivoJson": {
+                    "argumentos": [
+                        {
+                            "nome": "conteudoJson",
+                            "tipo": "opaco:json"
+                        },
+                        {
+                            "nome": "caminhoArquivo",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Escreve o valor JSON no arquivo do caminho informado."
+                },
+                "obterCampo": {
+                    "argumentos": [
+                        {
+                            "nome": "objeto",
+                            "tipo": "opaco:json"
+                        },
+                        {
+                            "nome": "chave",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Campo `chave` do objeto JSON, ou `nulo` se não existir."
+                },
+                "obterItem": {
+                    "argumentos": [
+                        {
+                            "nome": "vetor",
+                            "tipo": "opaco:json"
+                        },
+                        {
+                            "nome": "indice",
+                            "tipo": "inteiro"
+                        }
+                    ],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Item de índice `indice` (a partir de 0) do vetor JSON."
+                },
+                "tamanho": {
+                    "argumentos": [
+                        {
+                            "nome": "vetor",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "inteiro",
+                    "documentacao": "Número de itens do vetor (ou campos do objeto) JSON."
+                },
+                "valorTexto": {
+                    "argumentos": [
+                        {
+                            "nome": "valor",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "Texto contido no valor JSON, ou `nulo` se não for texto."
+                },
+                "valorNumero": {
+                    "argumentos": [
+                        {
+                            "nome": "valor",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "número",
+                    "documentacao": "Número contido no valor JSON."
+                },
+                "liberar": {
+                    "argumentos": [
+                        {
+                            "nome": "objeto",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "vazio",
+                    "documentacao": "Libera o valor JSON antes do fim do seu ciclo de vida."
+                },
+                "tipo": {
+                    "argumentos": [
+                        {
+                            "nome": "valor",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "Tipo do valor: \"objeto\", \"vetor\", \"texto\", \"numero\", \"logico\", \"nulo\" ou \"invalido\"."
+                },
+                "valorLogico": {
+                    "argumentos": [
+                        {
+                            "nome": "valor",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o valor JSON é `true`."
+                },
+                "contemCampo": {
+                    "argumentos": [
+                        {
+                            "nome": "objeto",
+                            "tipo": "opaco:json"
+                        },
+                        {
+                            "nome": "chave",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o objeto JSON contém o campo `chave`."
+                },
+                "chaves": {
+                    "argumentos": [
+                        {
+                            "nome": "objeto",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "texto[]",
+                    "documentacao": "Chaves do objeto JSON, na ordem do documento."
+                },
+                "objetoParaTextoJsonFormatado": {
+                    "argumentos": [
+                        {
+                            "nome": "objeto",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "texto",
+                    "documentacao": "Converte o valor JSON em texto JSON com indentação."
+                },
+                "criarObjeto": {
+                    "argumentos": [],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Novo objeto JSON vazio."
+                },
+                "criarVetor": {
+                    "argumentos": [],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Novo vetor JSON vazio."
+                },
+                "criarTexto": {
+                    "argumentos": [
+                        {
+                            "nome": "texto",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Novo texto JSON."
+                },
+                "criarNumero": {
+                    "argumentos": [
+                        {
+                            "nome": "valor",
+                            "tipo": "número"
+                        }
+                    ],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Novo número JSON."
+                },
+                "criarLogico": {
+                    "argumentos": [
+                        {
+                            "nome": "valor",
+                            "tipo": "lógico"
+                        }
+                    ],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Novo valor lógico JSON."
+                },
+                "criarNulo": {
+                    "argumentos": [],
+                    "tipoRetorno": "opaco:json",
+                    "documentacao": "Novo valor JSON `null`."
+                },
+                "definirCampo": {
+                    "argumentos": [
+                        {
+                            "nome": "objeto",
+                            "tipo": "opaco:json"
+                        },
+                        {
+                            "nome": "chave",
+                            "tipo": "texto"
+                        },
+                        {
+                            "nome": "valor",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Define o campo `chave` do objeto com uma cópia de `valor`."
+                },
+                "removerCampo": {
+                    "argumentos": [
+                        {
+                            "nome": "objeto",
+                            "tipo": "opaco:json"
+                        },
+                        {
+                            "nome": "chave",
+                            "tipo": "texto"
+                        }
+                    ],
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Remove o campo `chave` do objeto."
+                },
+                "adicionarItem": {
+                    "argumentos": [
+                        {
+                            "nome": "vetor",
+                            "tipo": "opaco:json"
+                        },
+                        {
+                            "nome": "valor",
+                            "tipo": "opaco:json"
+                        }
+                    ],
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Acrescenta uma cópia de `valor` ao final do vetor JSON."
                 }
             }
         },
@@ -2127,6 +2547,20 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                         }
                     ],
                     "tipoRetorno": "número"
+                },
+                "fun1r": {
+                    "argumentos": [
+                        {
+                            "nome": "a",
+                            "tipo": "número"
+                        },
+                        {
+                            "nome": "b",
+                            "tipo": "número"
+                        }
+                    ],
+                    "tipoRetorno": "número",
+                    "documentacao": "Raiz da função de primeiro grau `a·x + b`."
                 },
                 "fun2": {
                     "argumentos": [
@@ -2333,14 +2767,14 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                     "argumentos": [
                         {
                             "nome": "x",
-                            "tipo": "qualquer"
+                            "tipo": "número"
                         },
                         {
                             "nome": "casasDecimais",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
-                    "tipoRetorno": "qualquer"
+                    "tipoRetorno": "número"
                 },
                 "arredondarParaBaixo": {
                     "argumentos": [
@@ -3143,21 +3577,21 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                 },
                 "carimboDeTempoUnix": {
                     "argumentos": [],
-                    "tipoRetorno": "número"
+                    "tipoRetorno": "longo"
                 },
                 "carimboDeTempoUnixMilissegundos": {
                     "argumentos": [],
-                    "tipoRetorno": "número"
+                    "tipoRetorno": "longo"
                 },
                 "monotonicoMilissegundos": {
                     "argumentos": [],
-                    "tipoRetorno": "número"
+                    "tipoRetorno": "longo"
                 },
                 "dormir": {
                     "argumentos": [
                         {
                             "nome": "milissegundos",
-                            "tipo": "número"
+                            "tipo": "inteiro"
                         }
                     ],
                     "tipoRetorno": "vazio"
@@ -3166,7 +3600,7 @@ export const definicoesModulosNode: DefinicoesModulosInterface = {
                     "argumentos": [
                         {
                             "nome": "carimboDeTempoUnix",
-                            "tipo": "número"
+                            "tipo": "longo"
                         }
                     ],
                     "tipoRetorno": "ObjetoData"
