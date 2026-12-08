@@ -93,28 +93,28 @@ export const definicoesModulosLlvm: DefinicoesModulosInterface = {
                             "tipo": "texto"
                         }
                     ],
-                    "tipoRetorno": "inteiro",
-                    "documentacao": "1 se o caminho existe e é um diretório; 0 caso contrário."
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o caminho existe e é um diretório."
                 },
                 "eArquivo": {
                     "argumentos": [
                         {
-                            "nome": "caminho",
+                            "nome": "caminhoArquivo",
                             "tipo": "texto"
                         }
                     ],
-                    "tipoRetorno": "inteiro",
-                    "documentacao": "1 se o caminho existe e é um arquivo; 0 caso contrário."
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o caminho existe e é um arquivo."
                 },
                 "eDiretorio": {
                     "argumentos": [
                         {
-                            "nome": "caminho",
+                            "nome": "caminhoArquivo",
                             "tipo": "texto"
                         }
                     ],
-                    "tipoRetorno": "inteiro",
-                    "documentacao": "1 se o caminho existe e é um diretório; 0 caso contrário."
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o caminho existe e é um diretório."
                 },
                 "paraTexto": {
                     "argumentos": [
@@ -171,8 +171,8 @@ export const definicoesModulosLlvm: DefinicoesModulosInterface = {
                             "tipo": "opaco:arquivo"
                         }
                     ],
-                    "tipoRetorno": "inteiro",
-                    "documentacao": "1 se o arquivo aberto é um arquivo; 0 caso contrário."
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o arquivo aberto é um arquivo."
                 },
                 "instanciaEDiretorio": {
                     "argumentos": [
@@ -181,8 +181,8 @@ export const definicoesModulosLlvm: DefinicoesModulosInterface = {
                             "tipo": "opaco:arquivo"
                         }
                     ],
-                    "tipoRetorno": "inteiro",
-                    "documentacao": "1 se o arquivo aberto é um diretório; 0 caso contrário."
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se o arquivo aberto é um diretório."
                 },
                 "liberar": {
                     "argumentos": [
@@ -688,8 +688,8 @@ export const definicoesModulosLlvm: DefinicoesModulosInterface = {
                             "tipo": "texto"
                         }
                     ],
-                    "tipoRetorno": "inteiro",
-                    "documentacao": "1 se a assinatura (hexadecimal) do texto é válida para a chave pública RSA; 0 caso contrário."
+                    "tipoRetorno": "lógico",
+                    "documentacao": "Se a assinatura (hexadecimal) do texto é válida para a chave pública RSA."
                 }
             }
         },
