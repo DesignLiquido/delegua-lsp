@@ -1,5 +1,39 @@
 # delegua-lsp
 
+<p align="center">
+  <img src="./recursos/imagens/icone-delegua.png" alt="delegua" width="auto" height="130px">
+  <h3 align="center">Linguagem Delégua</h3>
+
+  <p align="center">
+    LSP (Language Server Protocol) para Delégua e dialetos.</a>
+  </p>
+
+  <p align="center">
+    <a href="https://github.com/DesignLiquido/delegua-lsp/issues" target="_blank">
+      <img src="https://img.shields.io/github/issues/Designliquido/delegua-lsp" />
+    </a>
+    <img src="https://img.shields.io/github/stars/Designliquido/delegua-lsp" />
+    <img src="https://img.shields.io/github/forks/Designliquido/delegua-lsp" />
+    <a href="https://www.npmjs.com/package/@designliquido/delegua-lsp" target="_blank">
+      <img src="https://img.shields.io/npm/v/@designliquido/delegua-lsp" />
+    </a>
+    <img src="https://img.shields.io/npm/dw/@designliquido/delegua-lsp" />
+    <img src="https://img.shields.io/github/license/Designliquido/delegua-lsp" />
+  </p>
+
+  <p align="center">
+    Acompanhe a Design Líquido nas redes sociais:
+  </p>
+
+  <p align="center">
+    <a href="https://twitter.com/designliquido" target="_blank"><img src="https://img.shields.io/static/v1?style=for-the-badge&message=Twitter&color=1DA1F2&logo=Twitter&logoColor=FFFFFF&label=" /></a>
+    <a href="https://www.instagram.com/design.liquido" target="_blank"><img src="https://img.shields.io/static/v1?style=for-the-badge&message=Instagram&color=E4405F&logo=Instagram&logoColor=FFFFFF&label=" /></a>
+    <a href="https://www.youtube.com/channel/UCJRn3B7r0aex6LCaOyrQtZQ" target="_blank"><img src="https://img.shields.io/static/v1?style=for-the-badge&message=YouTube&color=FF0000&logo=YouTube&logoColor=FFFFFF&label=" /></a>
+    <a href="https://www.linkedin.com/company/design-liquido" target="_blank"><img src="https://img.shields.io/static/v1?style=for-the-badge&message=LinkedIn&color=0A66C2&logo=LinkedIn&logoColor=FFFFFF&label=" /></a>
+    <a href="https://www.tiktok.com/@designliquido" target="_blank"><img src="https://img.shields.io/static/v1?style=for-the-badge&message=TikTok&color=000000&logo=TikTok&logoColor=FFFFFF&label=" /></a>
+  </p>
+</p>
+
 Implementação do LSP (Language Server Protocol) para Delégua e dialetos, usada em extensões de editores como o [VSCode](https://github.com/DesignLiquido/vscode) e [Jetbrains](https://github.com/DesignLiquido/jetbrains). Fornece funcionalidades como completude, navegação, formatação, documentação em código, referências e renomeação de símbolos. Projetado para ser usado tanto como servidor LSP standalone quanto como biblioteca importável por extensões web.
 
 ## Funcionalidades
