@@ -17,7 +17,7 @@ import {
 import { TextDocument } from 'vscode-languageserver-textdocument';
 
 import { criarAmbienteNode } from './ambiente/ambiente-node';
-import { executarAnalises } from './analisador';
+import { executarAnalises, garantirResultadoAnalise } from './analisador';
 import { expirarResultadosPorDependenciaArquivo } from './analise/cache-analise';
 import {
     proverItensCompletude,
@@ -83,6 +83,20 @@ async function analisarEPublicar(doc: TextDocument): Promise<void> {
     connection.sendDiagnostics({ uri: documento.uri, diagnostics: diagnosticos });
 }
 
+/**
+ * Documento no formato do LSP, com o resultado da análise garantido na cache:
+ * resultados expiram, e um documento aberto sem edições seria analisado de novo
+ * apenas na próxima alteração.
+ */
+async function documentoAnalisado(doc: TextDocument): Promise<DocumentoLSPInterface> {
+    const documento = textDocumentParaDocumentoLSP(doc);
+    const { diagnosticos } = await garantirResultadoAnalise(documento, pastaWorkspace, ambiente);
+    if (diagnosticos) {
+        connection.sendDiagnostics({ uri: documento.uri, diagnostics: diagnosticos });
+    }
+    return documento;
+}
+
 documents.onDidChangeContent(async (change) => {
     await analisarEPublicar(change.document);
 });
@@ -98,19 +112,19 @@ documents.onDidSave(async (change) => {
     }
 });
 
-connection.onCompletion((params: CompletionParams) => {
+connection.onCompletion(async (params: CompletionParams) => {
     const doc = documents.get(params.textDocument.uri);
     if (!doc) return [];
 
-    const documento = textDocumentParaDocumentoLSP(doc);
+    const documento = await documentoAnalisado(doc);
     return proverItensCompletude(documento, params.position);
 });
 
-connection.onDefinition((params: DefinitionParams) => {
+connection.onDefinition(async (params: DefinitionParams) => {
     const doc = documents.get(params.textDocument.uri);
     if (!doc) return undefined;
 
-    const documento = textDocumentParaDocumentoLSP(doc);
+    const documento = await documentoAnalisado(doc);
     return proverDefinicao(documento, params.position, ambiente) ?? null;
 });
 
@@ -122,11 +136,11 @@ connection.onDocumentFormatting(async (params: DocumentFormattingParams) => {
     return await proverFormatacao(documento) ?? null;
 });
 
-connection.onHover((params: HoverParams) => {
+connection.onHover(async (params: HoverParams) => {
     const doc = documents.get(params.textDocument.uri);
     if (!doc) return null;
 
-    const documento = textDocumentParaDocumentoLSP(doc);
+    const documento = await documentoAnalisado(doc);
     return proverDocumentacaoEmCodigo(documento, params.position) ?? null;
 });
 
@@ -134,7 +148,7 @@ connection.onReferences(async (params: ReferenceParams) => {
     const doc = documents.get(params.textDocument.uri);
     if (!doc) return [];
 
-    const documento = textDocumentParaDocumentoLSP(doc);
+    const documento = await documentoAnalisado(doc);
     return proverReferencias(
         documento,
         params.position,
@@ -144,11 +158,11 @@ connection.onReferences(async (params: ReferenceParams) => {
     );
 });
 
-connection.onPrepareRename((params: PrepareRenameParams) => {
+connection.onPrepareRename(async (params: PrepareRenameParams) => {
     const doc = documents.get(params.textDocument.uri);
     if (!doc) return null;
 
-    const documento = textDocumentParaDocumentoLSP(doc);
+    const documento = await documentoAnalisado(doc);
     return prepareRename(documento, params.position) ?? null;
 });
 
@@ -156,7 +170,7 @@ connection.onRenameRequest(async (params: RenameParams) => {
     const doc = documents.get(params.textDocument.uri);
     if (!doc) return null;
 
-    const documento = textDocumentParaDocumentoLSP(doc);
+    const documento = await documentoAnalisado(doc);
     return (await provideRenameEdits(documento, params.position, params.newName, pastaWorkspace, ambiente)) ?? null;
 });
 

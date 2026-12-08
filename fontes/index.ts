@@ -1,5 +1,5 @@
 // Ponto de entrada público do pacote @designliquido/delegua-lsp
-export { executarAnalises, criarClassesNativasDelegua, extensaoCanonica, EXTENSOES_SUPORTADAS } from './analisador';
+export { executarAnalises, garantirResultadoAnalise, criarClassesNativasDelegua, extensaoCanonica, EXTENSOES_SUPORTADAS } from './analisador';
 export { AnalisadorSemanticoTestes } from './analise/analisador-semantico-testes';
 export { proverItensCompletude, proverDefinicao, proverReferencias, prepareRename, provideRenameEdits } from './capacidades';
 export * from './interfaces/ambiente-lsp-interface';
