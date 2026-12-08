@@ -1,4 +1,4 @@
-import { cyrb53 } from '@designliquido/delegua';
+import { Chamada, cyrb53, Literal } from '@designliquido/delegua';
 import { AvaliadorSintatico } from '@designliquido/delegua/avaliador-sintatico';
 import {
     Classe,
@@ -14,6 +14,7 @@ import { RetornoAvaliadorSintaticoInterface, SimboloInterface } from '@designliq
 import { Lexador } from '@designliquido/delegua/lexador';
 
 import { AmbienteLSPInterface } from '../interfaces/ambiente-lsp-interface';
+import { localizarModuloBiblioteca, ModuloBibliotecaInterface } from '../definicoes-modulos/leitor';
 
 /**
  * Resultado da análise de um módulo importado: o que o arquivo que importa
@@ -40,6 +41,72 @@ export interface ContextoImportacaoInterface {
     modulos: Map<string, ModuloAnalisadoInterface>;
     /** Módulos em análise, para detectar importações circulares. */
     emAnalise: Set<string>;
+    /**
+     * Realizações (`llvm`, `cgd`, `node`) em que pacotes são procurados, em
+     * ordem. Sem esta opção, vale a ordem de `ordenarRealizacoes`.
+     */
+    realizacoesPreferidas?: string[];
+    /**
+     * Arquivo `definicoes-modulos.json` de cada realização, quando configurado no editor.
+     * Sem ele, as definições vêm do pacote da realização instalado no projeto ou da cópia
+     * mantida pelo delegua-lsp.
+     */
+    caminhosDefinicoesModulos?: { [realizacao: string]: string };
+}
+
+/** Tipos de Delégua que o núcleo conhece, para tipar chamadas a membros de bibliotecas. */
+const TIPOS_CONHECIDOS = new Set(['texto', 'inteiro', 'número', 'lógico', 'vazio', 'qualquer', 'dicionário', 'vetor', 'módulo']);
+
+/**
+ * Tipo publicado em `definicoes-modulos.json` → tipo usado na análise. Tipos próprios das
+ * realizações (`opaco:soquete`, `ponteiro`, classes de bibliotecas) viram `qualquer`;
+ * `longo` vira `inteiro`. A documentação continua mostrando o tipo publicado.
+ */
+export function tipoDeBibliotecaParaAnalise(tipo: string | undefined): string {
+    if (!tipo) {
+        return 'qualquer';
+    }
+    if (tipo === 'longo') {
+        return 'inteiro';
+    }
+    if (tipo.endsWith('[]')) {
+        const elemento = tipoDeBibliotecaParaAnalise(tipo.slice(0, -2));
+        return elemento === 'qualquer' ? 'vetor' : `${elemento}[]`;
+    }
+    return TIPOS_CONHECIDOS.has(tipo) ? tipo : 'qualquer';
+}
+
+/** Precedência entre realizações, quando o projeto declara mais de uma (ou nenhuma). */
+export const PRECEDENCIA_REALIZACOES = ['llvm', 'cgd', 'node'];
+
+/**
+ * Ordena as realizações instaladas em `pacotes/`: primeiro as declaradas pelo
+ * projeto, depois as demais; em cada grupo, pela precedência `llvm`, `cgd`,
+ * `node`, e realizações desconhecidas por último, em ordem alfabética.
+ * @param instaladas Diretórios encontrados em `pacotes/`.
+ * @param declaradas Campo `realizacoes` do `pacoteca.jsonc` do projeto, se houver.
+ */
+export function ordenarRealizacoes(instaladas: string[], declaradas?: string[]): string[] {
+    const posicao = (realizacao: string) => {
+        const indice = PRECEDENCIA_REALIZACOES.indexOf(realizacao);
+        return indice >= 0 ? indice : PRECEDENCIA_REALIZACOES.length;
+    };
+    const grupo = (realizacao: string) => (declaradas?.includes(realizacao) ? 0 : 1);
+    return [...instaladas].sort((a, b) =>
+        grupo(a) - grupo(b) || posicao(a) - posicao(b) || a.localeCompare(b)
+    );
+}
+
+/** Lê `pacoteca.jsonc`, tolerando comentários e vírgulas finais. */
+function lerManifesto(texto: string | undefined): any {
+    if (texto === undefined) {
+        return undefined;
+    }
+    try {
+        return JSON.parse(removerComentariosJsonc(texto));
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -134,6 +201,18 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
      * `tiposDefinidosEmCodigo`; servem à documentação e à definição.
      */
     protected declaracoesImportadas = new Map<string, Declaracao>();
+    /**
+     * Módulos de arquivos e pacotes pelo nome local que os representa no código:
+     * `importar tudo como m de "pacote"` e `var m = importar("pacote")`.
+     */
+    protected modulosPorNomeLocal = new Map<string, ModuloAnalisadoInterface>();
+    /** Realizações declaradas pelo projeto, por diretório de onde a busca partiu. */
+    protected realizacoesPorDiretorio = new Map<string, string[] | undefined>();
+    /**
+     * Bibliotecas com definições publicadas pelas realizações, pelo nome local que as
+     * representa: `importar tudo como r de "rede"` e `var rede = importar("rede")`.
+     */
+    protected bibliotecasPorNomeLocal = new Map<string, ModuloBibliotecaInterface>();
 
     constructor(
         protected readonly contexto: ContextoImportacaoInterface,
@@ -149,7 +228,154 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
         this.nomesImportados = new Set();
         this.arquivosLidos = new Map();
         this.declaracoesImportadas = new Map();
-        return await super.analisar(retornoLexador, hashArquivo);
+        this.modulosPorNomeLocal = new Map();
+        this.bibliotecasPorNomeLocal = new Map();
+        const retorno = await super.analisar(retornoLexador, hashArquivo);
+        this.registrarVariaveisDeModulos(retorno.declaracoes);
+        return retorno;
+    }
+
+    /**
+     * `var m = importar("pacote")`: a variável passa a representar o módulo.
+     * Percorre também corpos de funções, métodos e blocos.
+     */
+    protected registrarVariaveisDeModulos(declaracoes: Declaracao[]): void {
+        const visitados = new Set<any>();
+        const percorrer = (no: any, profundidade: number) => {
+            if (!no || typeof no !== 'object' || visitados.has(no) || profundidade > 64) {
+                return;
+            }
+            visitados.add(no);
+            if (Array.isArray(no)) {
+                for (const item of no) {
+                    percorrer(item, profundidade + 1);
+                }
+                return;
+            }
+            if ((no instanceof Var || no instanceof Const) && (no.inicializador as any)?.moduloImportado) {
+                this.modulosPorNomeLocal.set(no.simbolo.lexema, (no.inicializador as any).moduloImportado);
+            }
+            for (const [chave, valor] of Object.entries(no)) {
+                // Módulos e declarações de outros arquivos não pertencem a este.
+                if (chave === 'moduloImportado' || chave === 'bibliotecaImportada' || chave === 'simbolo' || chave === 'documentacao') {
+                    continue;
+                }
+                if (valor && typeof valor === 'object') {
+                    percorrer(valor, profundidade + 1);
+                }
+            }
+        };
+        percorrer(declaracoes, 0);
+    }
+
+    /** Módulos de arquivos e pacotes, pelo nome local que os representa no código. */
+    obterModulosImportados(): { [nomeLocal: string]: ModuloAnalisadoInterface } {
+        return Object.fromEntries(this.modulosPorNomeLocal);
+    }
+
+    /** Bibliotecas com definições publicadas, pelo nome local que as representa no código. */
+    obterBibliotecasImportadas(): { [nomeLocal: string]: ModuloBibliotecaInterface } {
+        return Object.fromEntries(this.bibliotecasPorNomeLocal);
+    }
+
+    /**
+     * Biblioteca `nome` nas definições publicadas pelas realizações: as declaradas pelo projeto
+     * (`realizacoes` do `pacoteca.jsonc`) em ordem de precedência ou, sem declaração, todas
+     * (`llvm`, `cgd`, `node`). Vale a primeira realização que tem o módulo.
+     */
+    protected async localizarBiblioteca(nome: string): Promise<ModuloBibliotecaInterface | undefined> {
+        if (!ehNomePacote(nome)) {
+            return undefined;
+        }
+        const { ambiente } = this.contexto;
+        const diretorio = this.caminhoArquivo ? ambiente.caminhos.dirname(this.caminhoArquivo) : undefined;
+        const declaradas = this.contexto.realizacoesPreferidas ??
+            (diretorio ? await this.realizacoesDeclaradas(diretorio) : undefined);
+        const realizacoes = declaradas?.length ? ordenarRealizacoes(declaradas, declaradas) : PRECEDENCIA_REALIZACOES;
+        return await localizarModuloBiblioteca(
+            ambiente,
+            diretorio,
+            nome,
+            realizacoes,
+            this.contexto.caminhosDefinicoesModulos
+        );
+    }
+
+    /** `var rede = importar("rede")`: a variável passa a representar a biblioteca. */
+    protected override async declaracaoDeVariaveis(): Promise<Var[]> {
+        const variaveis = await super.declaracaoDeVariaveis();
+        this.registrarBibliotecasDeDeclaracoes(variaveis);
+        return variaveis;
+    }
+
+    override async declaracaoDeConstantes(): Promise<Const[]> {
+        const constantes = await super.declaracaoDeConstantes();
+        this.registrarBibliotecasDeDeclaracoes(constantes);
+        return constantes;
+    }
+
+    private registrarBibliotecasDeDeclaracoes(declaracoes: (Var | Const)[]): void {
+        for (const declaracao of declaracoes ?? []) {
+            const biblioteca = (declaracao?.inicializador as any)?.bibliotecaImportada;
+            if (biblioteca && declaracao.simbolo?.lexema) {
+                this.bibliotecasPorNomeLocal.set(declaracao.simbolo.lexema, biblioteca);
+            }
+        }
+    }
+
+    /** `rede.codificarComponenteUrl(...)`: a chamada recebe o tipo de retorno publicado. */
+    override async finalizarChamada(entidadeChamada: any, tipoPrimitiva?: string): Promise<Chamada> {
+        const chamada = await super.finalizarChamada(entidadeChamada, tipoPrimitiva);
+        const entidade: any = chamada.entidadeChamada;
+        const nomeLocal = entidade?.objeto?.simbolo?.lexema;
+        const nomeMembro = entidade?.nomeMetodo ?? entidade?.simbolo?.lexema;
+        const biblioteca = nomeLocal ? this.bibliotecasPorNomeLocal.get(nomeLocal) : undefined;
+        const membro = biblioteca && nomeMembro && Object.prototype.hasOwnProperty.call(biblioteca.definicao.membros, nomeMembro)
+            ? biblioteca.definicao.membros[nomeMembro]
+            : undefined;
+        if (membro && !membro.ehValor) {
+            const tipo = tipoDeBibliotecaParaAnalise(membro.tipoRetorno);
+            if ('tipoRetornoMetodo' in entidade) {
+                entidade.tipoRetornoMetodo = tipo;
+            }
+            chamada.tipo = tipo;
+        }
+        return chamada;
+    }
+
+    /**
+     * `importar("caminho")` como expressão: arquivos e pacotes são resolvidos como
+     * em `importar { ... } de "caminho"`, e o valor tem tipo `módulo`. Bibliotecas
+     * (ex.: `importar("json")`) com definições publicadas pelas realizações também têm
+     * tipo `módulo`; as demais seguem o comportamento do núcleo.
+     */
+    override async construtoImportar(): Promise<any> {
+        const construto: any = await super.construtoImportar();
+        const caminho = construto?.caminho;
+        if (!(caminho instanceof Literal) || typeof caminho.valor !== 'string') {
+            return construto;
+        }
+        const simboloReferencia = {
+            lexema: caminho.valor,
+            linha: Number(caminho.linha),
+            hashArquivo: caminho.hashArquivo,
+        } as SimboloInterface;
+        try {
+            const modulo = await this.resolverModulo(caminho.valor, simboloReferencia);
+            if (modulo) {
+                construto.tipo = 'módulo';
+                construto.moduloImportado = modulo;
+            } else if (this.ehImportacaoDeBiblioteca(caminho.valor)) {
+                const biblioteca = await this.localizarBiblioteca(caminho.valor);
+                if (biblioteca) {
+                    construto.tipo = 'módulo';
+                    construto.bibliotecaImportada = biblioteca;
+                }
+            }
+        } catch (erro: any) {
+            this.erros.push(erro);
+        }
+        return construto;
     }
 
     /** Arquivos lidos para resolver as importações, com o hash de cada conteúdo. */
@@ -193,8 +419,15 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
         }
 
         if (modulo) {
+            if (importar.simboloTudo) {
+                this.modulosPorNomeLocal.set(importar.simboloTudo.lexema, modulo);
+            }
             this.registrarModulo(importar, modulo);
         } else if (this.ehImportacaoDeBiblioteca(caminhoTexto)) {
+            const biblioteca = importar.simboloTudo ? await this.localizarBiblioteca(caminhoTexto) : undefined;
+            if (biblioteca) {
+                this.bibliotecasPorNomeLocal.set(importar.simboloTudo!.lexema, biblioteca);
+            }
             this.aoImportarBiblioteca(importar, caminhoTexto);
         }
         return importar;
@@ -257,35 +490,61 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
     }
 
     /**
+     * Realizações declaradas no `pacoteca.jsonc` mais próximo, subindo a partir
+     * do diretório. Dentro de um pacote instalado, é o manifesto do próprio pacote.
+     */
+    protected async realizacoesDeclaradas(diretorioInicial: string): Promise<string[] | undefined> {
+        if (this.realizacoesPorDiretorio.has(diretorioInicial)) {
+            return this.realizacoesPorDiretorio.get(diretorioInicial);
+        }
+        const { caminhos, sistemaArquivos } = this.contexto.ambiente;
+        let encontradas: string[] | undefined;
+        let diretorio = diretorioInicial;
+        for (let nivel = 0; nivel < 64; nivel++) {
+            const manifesto = lerManifesto(await sistemaArquivos.lerArquivoTexto(caminhos.juntar(diretorio, 'pacoteca.jsonc')));
+            if (manifesto) {
+                const realizacoes = manifesto.realizacoes;
+                encontradas = Array.isArray(realizacoes) ? realizacoes.filter((r: unknown) => typeof r === 'string') : undefined;
+                break;
+            }
+            const pai = caminhos.dirname(diretorio);
+            if (!pai || pai === diretorio) {
+                break;
+            }
+            diretorio = pai;
+        }
+        this.realizacoesPorDiretorio.set(diretorioInicial, encontradas);
+        return encontradas;
+    }
+
+    /**
      * Procura `pacotes/<realização>/<nome>/pacoteca.jsonc` subindo a partir do
      * diretório do arquivo, e devolve o ponto de entrada do pacote
-     * (`pontoDeEntrada`, ou `<nome>.delegua`).
+     * (`pontoDeEntrada`, ou `<nome>.delegua`). Quando o pacote está instalado
+     * para mais de uma realização, vale a ordem de `ordenarRealizacoes` (ou
+     * `realizacoesPreferidas` do contexto).
      */
     protected async localizarPacote(nome: string, diretorioInicial: string): Promise<string | undefined> {
         const { caminhos, sistemaArquivos } = this.contexto.ambiente;
+        const declaradas = this.contexto.realizacoesPreferidas ?? await this.realizacoesDeclaradas(diretorioInicial);
         let diretorio = diretorioInicial;
         for (let nivel = 0; nivel < 64; nivel++) {
             const diretorioPacotes = caminhos.juntar(diretorio, 'pacotes');
-            const realizacoes = await sistemaArquivos.listarDiretorio(diretorioPacotes);
-            for (const realizacao of realizacoes) {
-                if (!realizacao.ehDiretorio) {
+            const instaladas = (await sistemaArquivos.listarDiretorio(diretorioPacotes))
+                .filter((entrada) => entrada.ehDiretorio)
+                .map((entrada) => entrada.nome);
+            for (const realizacao of ordenarRealizacoes(instaladas, declaradas)) {
+                const diretorioPacote = caminhos.juntar(diretorioPacotes, realizacao, nome);
+                const textoManifesto = await sistemaArquivos.lerArquivoTexto(caminhos.juntar(diretorioPacote, 'pacoteca.jsonc'));
+                if (textoManifesto === undefined) {
                     continue;
                 }
-                const diretorioPacote = caminhos.juntar(diretorioPacotes, realizacao.nome, nome);
-                const manifesto = await sistemaArquivos.lerArquivoTexto(caminhos.juntar(diretorioPacote, 'pacoteca.jsonc'));
-                if (manifesto === undefined) {
-                    continue;
-                }
+                // Manifesto inválido: usa o ponto de entrada padrão.
                 let pontoDeEntrada = `${nome}.delegua`;
-                try {
-                    const dados = JSON.parse(removerComentariosJsonc(manifesto));
-                    const declarado = dados?.pontoDeEntrada;
-                    if (typeof declarado === 'string' && declarado.endsWith('.delegua') &&
-                        !declarado.split(/[\\/]/).includes('..')) {
-                        pontoDeEntrada = declarado;
-                    }
-                } catch {
-                    // Manifesto inválido: usa o ponto de entrada padrão.
+                const declarado = lerManifesto(textoManifesto)?.pontoDeEntrada;
+                if (typeof declarado === 'string' && declarado.endsWith('.delegua') &&
+                    !declarado.split(/[\\/]/).includes('..')) {
+                    pontoDeEntrada = declarado;
                 }
                 return caminhos.normalizar(caminhos.juntar(diretorioPacote, pontoDeEntrada));
             }

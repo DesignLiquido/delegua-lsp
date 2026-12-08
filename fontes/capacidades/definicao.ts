@@ -6,6 +6,7 @@ import { obterDefinicoesPorContexto } from '../analise/cache-definicoes';
 import { AmbienteLSPInterface } from '../interfaces/ambiente-lsp-interface';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
 import { colunaDoSimbolo, obterPalavraNoIntervalo } from '../utilitarios/texto';
+import { localizarMembroModulo } from './membros-modulos';
 
 function normalizarCaminho(ambiente: AmbienteLSPInterface, caminho: string): string {
     return ambiente.caminhos.normalizar(caminho).replace(/\\/g, '/').toLowerCase();
@@ -197,6 +198,18 @@ export function proverDefinicao(documento: DocumentoLSPInterface, posicao: Posit
         ...(resultado?.declaracoesPreCarregadas || []),
         ...(resultado?.avaliadorSintatico?.declaracoes || []),
     ];
+
+    // Membro de módulo de arquivo ou pacote: `m.membro`.
+    const membroModulo = localizarMembroModulo(resultado, linhaTexto.substring(0, intervalo.inicio), palavra);
+    if (membroModulo) {
+        const simbolo = (membroModulo as any).simbolo;
+        const linha = Number(simbolo.linha) - 1;
+        const coluna = colunaDoSimbolo(simbolo);
+        return {
+            uri: obterUriDeclaracao(membroModulo, documento.uri),
+            range: { start: { line: linha, character: coluna }, end: { line: linha, character: coluna + palavra.length } },
+        };
+    }
 
     if (!declaracoes.length) {
         return undefined;
