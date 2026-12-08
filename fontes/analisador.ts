@@ -174,6 +174,7 @@ export async function executarAnalises(
     let declaracoesPreCarregadas: Declaracao[] = [];
     let dependenciasArquivos: string[] = [];
     let modulosImportados: ResultadoAnaliseInterface['modulosImportados'];
+    let bibliotecasImportadas: ResultadoAnaliseInterface['bibliotecasImportadas'];
 
     const linhas = textoDocumento.split('\n').map(l => l + '\0');
     const hashArquivo = cyrb53(uriDocumento);
@@ -207,6 +208,7 @@ export async function executarAnalises(
         if (avaliadorSintatico instanceof AvaliadorSintaticoComImportacao) {
             dependenciasArquivos = [...dependenciasArquivos, ...avaliadorSintatico.obterArquivosLidos().keys()];
             modulosImportados = avaliadorSintatico.obterModulosImportados();
+            bibliotecasImportadas = avaliadorSintatico.obterBibliotecasImportadas();
             // Funções, variáveis e constantes importadas também têm documentação e definição.
             const jaPresentes = new Set(declaracoesPreCarregadas);
             declaracoesPreCarregadas = [
@@ -261,6 +263,7 @@ export async function executarAnalises(
         analisadorSemantico: resultadoAnalisadorSemantico,
         declaracoesPreCarregadas,
         modulosImportados,
+        bibliotecasImportadas,
     }, {
         versaoDocumento: documento.versao,
         hashConteudo,

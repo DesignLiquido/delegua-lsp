@@ -6,7 +6,8 @@ import { funcoesNativasDelegua } from '../bibliotecas/formatadores';
 import { FuncaoNativaOuMetodoPrimitiva } from '../bibliotecas/tipos';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
 import { obterPalavraNoIntervalo } from '../utilitarios/texto';
-import { localizarMembroModulo } from './membros-modulos';
+import { bibliotecaPorNomeLocal, localizarMembroBiblioteca, localizarMembroModulo } from './membros-modulos';
+import { descreverOrigemNativa, localizarMetodoEstrangeiro, origemNativaClasse } from './origem-nativa';
 
 function obterTextoDeConteudo(conteudo: unknown): string {
     if (!conteudo) return '';
@@ -21,6 +22,11 @@ function obterDocumentacaoDeclaracao(declaracao: any): string {
         obterTextoDeConteudo(declaracao?.documentacao) ||
         obterTextoDeConteudo(declaracao?.descricao)
     );
+}
+
+/** Junta partes de documentação não vazias, separadas por parágrafo. */
+function juntarDocumentacao(...partes: (string | undefined)[]): string {
+    return partes.filter(Boolean).join('\n\n');
 }
 
 function montarConteudoHover(assinatura: string, documentacao: string): string {
@@ -56,7 +62,12 @@ function construirConteudoParaDeclaracao(declaracao: Declaracao): string | undef
     }
 
     if (declaracao instanceof Classe) {
-        return montarConteudoHover(`classe ${declaracao.simbolo.lexema}`, obterDocumentacaoDeclaracao(declaracao));
+        const origem = origemNativaClasse(declaracao);
+        const prefixo = declaracao.estrangeira ? 'classe estrangeira' : 'classe';
+        return montarConteudoHover(
+            `${prefixo} ${declaracao.simbolo.lexema}`,
+            juntarDocumentacao(obterDocumentacaoDeclaracao(declaracao), origem && descreverOrigemNativa(origem))
+        );
     }
 
     return undefined;
@@ -96,6 +107,43 @@ export function proverDocumentacaoEmCodigo(documento: DocumentoLSPInterface, pos
         start: { line: posicao.line, character: inicio },
         end: { line: posicao.line, character: fim },
     };
+
+    // Membro de biblioteca com definições publicadas pelas realizações (`rede.membro`).
+    const textoAntesPalavra = linha.substring(0, inicio);
+    const membroBiblioteca = localizarMembroBiblioteca(resultado, textoAntesPalavra, palavra);
+    if (membroBiblioteca) {
+        const { biblioteca, membro } = membroBiblioteca;
+        const prefixo = membro.tipo === 'classe' ? '' : `(${biblioteca.nome}) `;
+        return {
+            contents: { kind: MarkupKind.Markdown, value: montarConteudoHover(prefixo + membro.assinatura, membro.documentacao ?? '') },
+            range,
+        };
+    }
+    // Método de classe estrangeira (`Nativo.dobro`, `m.Nativo.dobro`): assinatura e origem nativa.
+    const metodoEstrangeiro = localizarMetodoEstrangeiro(resultado, textoAntesPalavra, palavra);
+    if (metodoEstrangeiro) {
+        const { classe, metodo, origem } = metodoEstrangeiro;
+        const assinatura = construirAssinaturaFuncao(metodo).replace(/^funcao /, `(${classe.simbolo.lexema}) `);
+        return {
+            contents: {
+                kind: MarkupKind.Markdown,
+                value: montarConteudoHover(
+                    assinatura,
+                    juntarDocumentacao(obterDocumentacaoDeclaracao(metodo), descreverOrigemNativa(origem))
+                ),
+            },
+            range,
+        };
+    }
+    // Nome local de uma biblioteca (`rede`, em `var rede = importar("rede")`), fora de acesso a membro.
+    const biblioteca = textoAntesPalavra.trimEnd().endsWith('.') ? undefined : bibliotecaPorNomeLocal(resultado, palavra);
+    if (biblioteca) {
+        const assinatura = `(módulo) ${palavra}: ${biblioteca.nome} (realização ${biblioteca.realizacao})`;
+        return {
+            contents: { kind: MarkupKind.Markdown, value: montarConteudoHover(assinatura, biblioteca.definicao.documentacao ?? '') },
+            range,
+        };
+    }
 
     const declaracoes = [
         ...(resultado.declaracoesPreCarregadas || []),

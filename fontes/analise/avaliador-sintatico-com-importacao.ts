@@ -1,4 +1,4 @@
-import { cyrb53, Literal } from '@designliquido/delegua';
+import { Chamada, cyrb53, Literal } from '@designliquido/delegua';
 import { AvaliadorSintatico } from '@designliquido/delegua/avaliador-sintatico';
 import {
     Classe,
@@ -14,6 +14,7 @@ import { RetornoAvaliadorSintaticoInterface, SimboloInterface } from '@designliq
 import { Lexador } from '@designliquido/delegua/lexador';
 
 import { AmbienteLSPInterface } from '../interfaces/ambiente-lsp-interface';
+import { localizarModuloBiblioteca, ModuloBibliotecaInterface } from '../definicoes-modulos/leitor';
 
 /**
  * Resultado da análise de um módulo importado: o que o arquivo que importa
@@ -45,6 +46,34 @@ export interface ContextoImportacaoInterface {
      * ordem. Sem esta opção, vale a ordem de `ordenarRealizacoes`.
      */
     realizacoesPreferidas?: string[];
+    /**
+     * Arquivo `definicoes-modulos.json` de cada realização, quando configurado no editor.
+     * Sem ele, as definições vêm do pacote da realização instalado no projeto ou da cópia
+     * mantida pelo delegua-lsp.
+     */
+    caminhosDefinicoesModulos?: { [realizacao: string]: string };
+}
+
+/** Tipos de Delégua que o núcleo conhece, para tipar chamadas a membros de bibliotecas. */
+const TIPOS_CONHECIDOS = new Set(['texto', 'inteiro', 'número', 'lógico', 'vazio', 'qualquer', 'dicionário', 'vetor', 'módulo']);
+
+/**
+ * Tipo publicado em `definicoes-modulos.json` → tipo usado na análise. Tipos próprios das
+ * realizações (`opaco:soquete`, `ponteiro`, classes de bibliotecas) viram `qualquer`;
+ * `longo` vira `inteiro`. A documentação continua mostrando o tipo publicado.
+ */
+export function tipoDeBibliotecaParaAnalise(tipo: string | undefined): string {
+    if (!tipo) {
+        return 'qualquer';
+    }
+    if (tipo === 'longo') {
+        return 'inteiro';
+    }
+    if (tipo.endsWith('[]')) {
+        const elemento = tipoDeBibliotecaParaAnalise(tipo.slice(0, -2));
+        return elemento === 'qualquer' ? 'vetor' : `${elemento}[]`;
+    }
+    return TIPOS_CONHECIDOS.has(tipo) ? tipo : 'qualquer';
 }
 
 /** Precedência entre realizações, quando o projeto declara mais de uma (ou nenhuma). */
@@ -179,6 +208,11 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
     protected modulosPorNomeLocal = new Map<string, ModuloAnalisadoInterface>();
     /** Realizações declaradas pelo projeto, por diretório de onde a busca partiu. */
     protected realizacoesPorDiretorio = new Map<string, string[] | undefined>();
+    /**
+     * Bibliotecas com definições publicadas pelas realizações, pelo nome local que as
+     * representa: `importar tudo como r de "rede"` e `var rede = importar("rede")`.
+     */
+    protected bibliotecasPorNomeLocal = new Map<string, ModuloBibliotecaInterface>();
 
     constructor(
         protected readonly contexto: ContextoImportacaoInterface,
@@ -195,6 +229,7 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
         this.arquivosLidos = new Map();
         this.declaracoesImportadas = new Map();
         this.modulosPorNomeLocal = new Map();
+        this.bibliotecasPorNomeLocal = new Map();
         const retorno = await super.analisar(retornoLexador, hashArquivo);
         this.registrarVariaveisDeModulos(retorno.declaracoes);
         return retorno;
@@ -222,7 +257,7 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
             }
             for (const [chave, valor] of Object.entries(no)) {
                 // Módulos e declarações de outros arquivos não pertencem a este.
-                if (chave === 'moduloImportado' || chave === 'simbolo' || chave === 'documentacao') {
+                if (chave === 'moduloImportado' || chave === 'bibliotecaImportada' || chave === 'simbolo' || chave === 'documentacao') {
                     continue;
                 }
                 if (valor && typeof valor === 'object') {
@@ -238,10 +273,81 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
         return Object.fromEntries(this.modulosPorNomeLocal);
     }
 
+    /** Bibliotecas com definições publicadas, pelo nome local que as representa no código. */
+    obterBibliotecasImportadas(): { [nomeLocal: string]: ModuloBibliotecaInterface } {
+        return Object.fromEntries(this.bibliotecasPorNomeLocal);
+    }
+
+    /**
+     * Biblioteca `nome` nas definições publicadas pelas realizações: as declaradas pelo projeto
+     * (`realizacoes` do `pacoteca.jsonc`) em ordem de precedência ou, sem declaração, todas
+     * (`llvm`, `cgd`, `node`). Vale a primeira realização que tem o módulo.
+     */
+    protected async localizarBiblioteca(nome: string): Promise<ModuloBibliotecaInterface | undefined> {
+        if (!ehNomePacote(nome)) {
+            return undefined;
+        }
+        const { ambiente } = this.contexto;
+        const diretorio = this.caminhoArquivo ? ambiente.caminhos.dirname(this.caminhoArquivo) : undefined;
+        const declaradas = this.contexto.realizacoesPreferidas ??
+            (diretorio ? await this.realizacoesDeclaradas(diretorio) : undefined);
+        const realizacoes = declaradas?.length ? ordenarRealizacoes(declaradas, declaradas) : PRECEDENCIA_REALIZACOES;
+        return await localizarModuloBiblioteca(
+            ambiente,
+            diretorio,
+            nome,
+            realizacoes,
+            this.contexto.caminhosDefinicoesModulos
+        );
+    }
+
+    /** `var rede = importar("rede")`: a variável passa a representar a biblioteca. */
+    protected override async declaracaoDeVariaveis(): Promise<Var[]> {
+        const variaveis = await super.declaracaoDeVariaveis();
+        this.registrarBibliotecasDeDeclaracoes(variaveis);
+        return variaveis;
+    }
+
+    override async declaracaoDeConstantes(): Promise<Const[]> {
+        const constantes = await super.declaracaoDeConstantes();
+        this.registrarBibliotecasDeDeclaracoes(constantes);
+        return constantes;
+    }
+
+    private registrarBibliotecasDeDeclaracoes(declaracoes: (Var | Const)[]): void {
+        for (const declaracao of declaracoes ?? []) {
+            const biblioteca = (declaracao?.inicializador as any)?.bibliotecaImportada;
+            if (biblioteca && declaracao.simbolo?.lexema) {
+                this.bibliotecasPorNomeLocal.set(declaracao.simbolo.lexema, biblioteca);
+            }
+        }
+    }
+
+    /** `rede.codificarComponenteUrl(...)`: a chamada recebe o tipo de retorno publicado. */
+    override async finalizarChamada(entidadeChamada: any, tipoPrimitiva?: string): Promise<Chamada> {
+        const chamada = await super.finalizarChamada(entidadeChamada, tipoPrimitiva);
+        const entidade: any = chamada.entidadeChamada;
+        const nomeLocal = entidade?.objeto?.simbolo?.lexema;
+        const nomeMembro = entidade?.nomeMetodo ?? entidade?.simbolo?.lexema;
+        const biblioteca = nomeLocal ? this.bibliotecasPorNomeLocal.get(nomeLocal) : undefined;
+        const membro = biblioteca && nomeMembro && Object.prototype.hasOwnProperty.call(biblioteca.definicao.membros, nomeMembro)
+            ? biblioteca.definicao.membros[nomeMembro]
+            : undefined;
+        if (membro && !membro.ehValor) {
+            const tipo = tipoDeBibliotecaParaAnalise(membro.tipoRetorno);
+            if ('tipoRetornoMetodo' in entidade) {
+                entidade.tipoRetornoMetodo = tipo;
+            }
+            chamada.tipo = tipo;
+        }
+        return chamada;
+    }
+
     /**
      * `importar("caminho")` como expressão: arquivos e pacotes são resolvidos como
-     * em `importar { ... } de "caminho"`, e o valor tem tipo `módulo`.
-     * Bibliotecas (ex.: `importar("json")`) seguem o comportamento do núcleo.
+     * em `importar { ... } de "caminho"`, e o valor tem tipo `módulo`. Bibliotecas
+     * (ex.: `importar("json")`) com definições publicadas pelas realizações também têm
+     * tipo `módulo`; as demais seguem o comportamento do núcleo.
      */
     override async construtoImportar(): Promise<any> {
         const construto: any = await super.construtoImportar();
@@ -259,6 +365,12 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
             if (modulo) {
                 construto.tipo = 'módulo';
                 construto.moduloImportado = modulo;
+            } else if (this.ehImportacaoDeBiblioteca(caminho.valor)) {
+                const biblioteca = await this.localizarBiblioteca(caminho.valor);
+                if (biblioteca) {
+                    construto.tipo = 'módulo';
+                    construto.bibliotecaImportada = biblioteca;
+                }
             }
         } catch (erro: any) {
             this.erros.push(erro);
@@ -312,6 +424,10 @@ export class AvaliadorSintaticoComImportacao extends AvaliadorSintatico {
             }
             this.registrarModulo(importar, modulo);
         } else if (this.ehImportacaoDeBiblioteca(caminhoTexto)) {
+            const biblioteca = importar.simboloTudo ? await this.localizarBiblioteca(caminhoTexto) : undefined;
+            if (biblioteca) {
+                this.bibliotecasPorNomeLocal.set(importar.simboloTudo!.lexema, biblioteca);
+            }
             this.aoImportarBiblioteca(importar, caminhoTexto);
         }
         return importar;

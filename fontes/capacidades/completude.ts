@@ -17,7 +17,30 @@ import { primitivasMetodosLiquido, objetosEmRotaLiquido } from '../bibliotecas/p
 import { definicoesTagsDocumentario } from '../documentacao-em-editor/etiquetas-documentarios';
 import { DocumentoLSPInterface } from '../interfaces/documento-lsp-interface';
 import { MetodoParametro, ParametroDetectado, PropriedadeParametro, TipoParametro } from '../interfaces/completude';
-import { membrosDoModulo, moduloDoReceptor } from './membros-modulos';
+import {
+    bibliotecaDoReceptor,
+    DescricaoMembroBibliotecaInterface,
+    membrosDaBiblioteca,
+    membrosDoModulo,
+    moduloDoReceptor,
+} from './membros-modulos';
+
+/** Item de completude para um membro de biblioteca com definições publicadas. */
+function completudeDeMembroBiblioteca(membro: DescricaoMembroBibliotecaInterface): CompletionItem {
+    const tipos = {
+        funcao: CompletionItemKind.Function,
+        valor: CompletionItemKind.Property,
+        classe: CompletionItemKind.Class,
+    };
+    return {
+        label: membro.nome,
+        kind: tipos[membro.tipo],
+        detail: membro.tipo === 'classe' ? `classe ${membro.nome}` : membro.assinatura,
+        ...(membro.documentacao
+            ? { documentation: { kind: MarkupKind.Markdown, value: membro.documentacao } }
+            : {}),
+    };
+}
 
 /** Item de completude para um membro de módulo de arquivo ou pacote. */
 function completudeDeMembroModulo(declaracao: Declaracao): CompletionItem {
@@ -471,6 +494,12 @@ export function proverItensCompletude(documento: DocumentoLSPInterface, posicao:
     const moduloReceptor = moduloDoReceptor(resultadoAnalise, textoAntesPosicao);
     if (moduloReceptor) {
         return membrosDoModulo(moduloReceptor).map(completudeDeMembroModulo);
+    }
+
+    // `rede.` com `rede` biblioteca com definições publicadas: os membros da biblioteca.
+    const bibliotecaReceptor = bibliotecaDoReceptor(resultadoAnalise, textoAntesPosicao);
+    if (bibliotecaReceptor) {
+        return membrosDaBiblioteca(bibliotecaReceptor).map(completudeDeMembroBiblioteca);
     }
 
     const detalhesEscopo = obterDetalhesEscopo(documento.linhas, posicao.line, posicao.character);
