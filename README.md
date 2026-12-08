@@ -1,9 +1,6 @@
 # delegua-lsp
 
 <p align="center">
-  <img src="./recursos/imagens/icone-delegua.png" alt="delegua" width="auto" height="130px">
-  <h3 align="center">Linguagem Delégua</h3>
-
   <p align="center">
     LSP (Language Server Protocol) para Delégua e dialetos.</a>
   </p>
